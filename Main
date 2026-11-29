@@ -288,7 +288,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 16, 0, 0),
 	Size = UDim2.new(1, -90, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ ZENXHUB | SAN DIEGO V1.22",
+	Text = "⚡ ZENXHUB | SAN DIEGO V1.21",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -852,7 +852,6 @@ end)
 local lockedPlayer = nil
 local targetMarker = nil
 local aimToggleRef = nil
-local manualLookUntil = 0
 
 local function getHRP(model)
 	if not model then return nil end
@@ -1275,12 +1274,6 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
 	end
 end))
 
-track(UserInputService.InputChanged:Connect(function(input)
-	if Config.AimEnabled and isMove(input) and input.Delta.Magnitude > 1.5 then
-		manualLookUntil = os.clock() + 0.16
-	end
-end))
-
 local lastScan = 0
 RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, function()
 	local cam = Workspace.CurrentCamera
@@ -1309,30 +1302,23 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 		cam.CameraType = Enum.CameraType.Custom
 	end
 
-	local now = os.clock()
 	local targetPart = nil
 	if lockedPlayer then
-		targetPart = isPlayerTargetable(lockedPlayer, myHrp.Position, true)
+		targetPart = isPlayerTargetable(lockedPlayer, myHrp.Position, false)
 		if not targetPart then
 			clearTargetOnly()
-		elseif Config.UseFov and now > manualLookUntil then
-			local sp, onScreen = cam:WorldToViewportPoint(targetPart.Position)
-			local center = getAimScreenCenter(cam)
-			if not onScreen or sp.Z <= 0 or (Vector2.new(sp.X, sp.Y) - center).Magnitude > (Config.FovRadius * 1.25) then
-				clearTargetOnly()
-				targetPart = nil
-			end
 		end
 	end
 
 	if not targetPart then
-		if now - lastScan >= 0.1 then
+		local now = os.clock()
+		if now - lastScan >= 0.12 then
 			lastScan = now
 			local best = findBestTargetInFov()
 			if best and best.Character then
 				lockedPlayer = best
 				createMarker(best.Character)
-				targetPart = isPlayerTargetable(best, myHrp.Position, true)
+				targetPart = isPlayerTargetable(best, myHrp.Position, false)
 			end
 		end
 	end
@@ -1352,12 +1338,7 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 		+ rightVec * Config.AimSideOffset
 
 	if (aimPoint - camPos).Magnitude > 0.1 then
-		local desiredCF = CFrame.lookAt(camPos, aimPoint)
-		if now < manualLookUntil then
-			cam.CFrame = cam.CFrame:Lerp(desiredCF, 0.25)
-		else
-			cam.CFrame = desiredCF
-		end
+		cam.CFrame = CFrame.lookAt(camPos, aimPoint)
 	end
 end)
 
