@@ -288,7 +288,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 16, 0, 0),
 	Size = UDim2.new(1, -90, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ ZENXHUB | SAN DIEGO V1.21",
+	Text = "⚡ ZENXHUB | SAN DIEGO V2.1",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -792,10 +792,16 @@ local Config = {
 	AimSideOffset = 0,
 	TeamCheck = true,
 	WallCheck = true,
+	NoRecoil = false,
+	FastReload = false,
+	AntiTaser = false,
 	PlayerESP = false,
 	PlayerHighlight = false,
 	ShowTeamColor = true,
 	ItemCashESP = false,
+	RobberyESP = false,
+	AutoCollectCash = false,
+	AutoSellSmuggle = false,
 	PoliceEsp = false,
 	PoliceHighlight = true,
 	WantedESP = false,
@@ -814,6 +820,10 @@ local Config = {
 	PeSpeedEnabled = false,
 	PeSpeedMult = 2,
 	PeMaxSpeed = 180,
+	AutoFlipCar = false,
+	VehicleRepairGod = false,
+	NoTirePop = false,
+	InstantBrake = false,
 	WalkSpeedEnabled = false,
 	WalkSpeed = 32,
 	Fly = false,
@@ -852,6 +862,9 @@ end)
 local lockedPlayer = nil
 local targetMarker = nil
 local aimToggleRef = nil
+local hasActiveLockTarget = false
+local prevMouseBehavior = nil
+local prevMouseIconEnabled = nil
 
 local function getHRP(model)
 	if not model then return nil end
@@ -891,6 +904,50 @@ local function createMarker(model)
 	targetMarker = m
 end
 
+local function setLockInputBlock(active)
+	if active then
+		if not hasActiveLockTarget then
+			hasActiveLockTarget = true
+			prevMouseBehavior = UserInputService.MouseBehavior
+			prevMouseIconEnabled = UserInputService.MouseIconEnabled
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+		end
+	elseif hasActiveLockTarget then
+		hasActiveLockTarget = false
+		if prevMouseBehavior then
+			UserInputService.MouseBehavior = prevMouseBehavior
+			prevMouseBehavior = nil
+		end
+		if prevMouseIconEnabled ~= nil then
+			UserInputService.MouseIconEnabled = prevMouseIconEnabled
+			prevMouseIconEnabled = nil
+		end
+	end
+end
+
+track(UserInputService.InputChanged:Connect(function(input, gp)
+	if Config.AimEnabled and hasActiveLockTarget and lockedPlayer and isMove(input) then
+		if input.UserInputType == Enum.UserInputType.MouseMovement then
+			pcall(function()
+				UserInputService.MouseDeltaSensitivity = 0
+			end)
+		end
+	elseif not (Config.AimEnabled and hasActiveLockTarget) then
+		pcall(function()
+			if UserInputService.MouseDeltaSensitivity == 0 then
+				UserInputService.MouseDeltaSensitivity = 1
+			end
+		end)
+	end
+end))
+
+onCleanup(function()
+	setLockInputBlock(false)
+	pcall(function()
+		UserInputService.MouseDeltaSensitivity = 1
+	end)
+end)
+
 local function getOverheadRoleInfo(plr)
 	local texts = {}
 	local textCol = nil
@@ -908,16 +965,60 @@ local function getOverheadRoleInfo(plr)
 	return table.concat(texts, " "), textCol
 end
 
-local function getPlayerFactionAndRole(plr)
-	local parts = {}
-	if plr.Team and plr.Team.Name then
-		table.insert(parts, string.lower(plr.Team.Name))
+local function isExactLawKeyword(str)
+	if not str or str == "" then return false end
+	local clean = " " .. str:gsub("[^%a%d]", " ") .. " "
+	local exactPolice = {
+		" police ", " sheriff ", " swat ", " fbi ", " dea ", " marshal ", " trooper ",
+		" officer ", " cop ", " law ", " patrol ", " detective ", " warden ",
+		" corrections ", " cadet ", " cadets ", " chp ", " lapd ", " sdpd ",
+		" state police ", " canh sat ", " cong an "
+	}
+	for _, kw in ipairs(exactPolice) do
+		if clean:find(kw, 1, true) then
+			return true
+		end
 	end
+	if str:find("cảnh sát", 1, true) or str:find("công an", 1, true) then
+		return true
+	end
+	return false
+end
+
+local function isExactCriminalKeyword(str)
+	if not str or str == "" then return false end
+	local clean = " " .. str:gsub("[^%a%d]", " ") .. " "
+	local exactCrim = {
+		" criminal ", " smuggler ", " outlaw ", " robber ", " thief ", " gang ",
+		" mafia ", " inmate ", " prisoner ", " cartel ", " bandit ", " felon ",
+		" wanted ", " toi pham ", " cuop "
+	}
+	for _, kw in ipairs(exactCrim) do
+		if clean:find(kw, 1, true) then
+			return true
+		end
+	end
+	if str:find("tội phạm", 1, true) or str:find("cướp", 1, true) then
+		return true
+	end
+	return false
+end
+
+local function getPlayerFactionAndRole(plr)
+	if not plr then return "CIVILIAN", "Civilian" end
+
+	local teamName = plr.Team and plr.Team.Name or ""
+	local teamLow = string.lower(teamName)
+	local parts = {}
+	if teamLow ~= "" then
+		table.insert(parts, teamLow)
+	end
+
 	for _, container in ipairs({ plr, plr.Character }) do
 		if container then
 			for attr, val in pairs(container:GetAttributes()) do
 				local la = string.lower(attr)
-				if (la:find("team") or la:find("role") or la:find("job") or la:find("faction") or la:find("dept") or la:find("rank")) and val ~= nil and tostring(val) ~= "" then
+				if (la == "team" or la == "role" or la == "job" or la == "faction" or la == "dept" or la == "department" or la == "rank") and val ~= nil and tostring(val) ~= "" then
 					table.insert(parts, string.lower(tostring(val)))
 				end
 			end
@@ -927,7 +1028,7 @@ local function getPlayerFactionAndRole(plr)
 	if ls then
 		for _, v in ipairs(ls:GetChildren()) do
 			local ln = string.lower(v.Name)
-			if (ln:find("team") or ln:find("role") or ln:find("job") or ln:find("faction")) and v:IsA("StringValue") and v.Value ~= "" then
+			if (ln == "team" or ln == "role" or ln == "job" or ln == "faction") and v:IsA("StringValue") and v.Value ~= "" then
 				table.insert(parts, string.lower(v.Value))
 			end
 		end
@@ -940,22 +1041,19 @@ local function getPlayerFactionAndRole(plr)
 
 	local combined = table.concat(parts, " | ")
 
-	local policeKeywords = {
-		"police", "sheriff", "swat", "fbi", "dea", "marshal", "trooper", "officer",
-		"cop", "law", "patrol", "detective", "warden", "corrections", "cadets", "cadet",
-		"chp", "lapd", "sdpd", "state police", "cảnh sát", "công an"
-	}
-	for _, kw in ipairs(policeKeywords) do
-		if combined:find(kw, 1, true) then
-			return "POLICE", (plr.Team and plr.Team.Name or "Police")
-		end
+	if isExactCriminalKeyword(combined) then
+		return "CRIMINAL", (teamName ~= "" and teamName or "Criminal")
+	end
+
+	if isExactLawKeyword(combined) then
+		return "POLICE", (teamName ~= "" and teamName or "Police")
 	end
 
 	if plr.Character then
 		for _, item in ipairs(plr.Character:GetChildren()) do
 			if item:IsA("Tool") or item:IsA("Accessory") then
 				local iname = string.lower(item.Name)
-				if iname:find("handcuff") or iname:find("taser") or iname:find("baton") or iname:find("police") or iname:find("sheriff") or iname:find("badge") or iname:find("swat") then
+				if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) or iname:find("police", 1, true) or iname:find("sheriff", 1, true) or iname:find("badge", 1, true) or iname:find("swat", 1, true) then
 					return "POLICE", "Police"
 				end
 			end
@@ -965,7 +1063,7 @@ local function getPlayerFactionAndRole(plr)
 			for _, item in ipairs(bp:GetChildren()) do
 				if item:IsA("Tool") then
 					local iname = string.lower(item.Name)
-					if iname:find("handcuff") or iname:find("taser") or iname:find("baton") or iname:find("radar") then
+					if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) or iname:find("radar", 1, true) then
 						return "POLICE", "Police"
 					end
 				end
@@ -973,37 +1071,24 @@ local function getPlayerFactionAndRole(plr)
 		end
 	end
 
-	if ohCol and ohCol.B > 0.65 and ohCol.R < 0.45 then
-		return "POLICE", "Police"
+	if ohCol then
+		if ohCol.B > 0.7 and ohCol.R < 0.35 and ohCol.G < 0.65 then
+			return "POLICE", (teamName ~= "" and teamName or "Police")
+		elseif ohCol.R > 0.7 and ohCol.B < 0.35 then
+			return "CRIMINAL", (teamName ~= "" and teamName or "Criminal")
+		end
 	end
-	if plr.TeamColor then
+
+	if plr.Team and plr.TeamColor then
 		local tc = plr.TeamColor.Color
-		if tc.B > 0.65 and tc.R < 0.45 then
-			return "POLICE", (plr.Team and plr.Team.Name or "Police")
+		if tc.B > 0.7 and tc.R < 0.35 and tc.G < 0.65 then
+			return "POLICE", teamName
+		elseif tc.R > 0.7 and tc.B < 0.35 then
+			return "CRIMINAL", teamName
 		end
 	end
 
-	local crimKeywords = {
-		"criminal", "smuggler", "outlaw", "robber", "thief", "gang", "mafia",
-		"inmate", "prisoner", "cartel", "bandit", "felon", "wanted", "tội phạm", "cướp"
-	}
-	for _, kw in ipairs(crimKeywords) do
-		if combined:find(kw, 1, true) then
-			return "CRIMINAL", (plr.Team and plr.Team.Name or "Criminal")
-		end
-	end
-
-	if ohCol and ohCol.R > 0.65 and ohCol.B < 0.45 then
-		return "CRIMINAL", "Criminal"
-	end
-	if plr.TeamColor then
-		local tc = plr.TeamColor.Color
-		if tc.R > 0.65 and tc.B < 0.45 then
-			return "CRIMINAL", (plr.Team and plr.Team.Name or "Criminal")
-		end
-	end
-
-	return "CIVILIAN", (plr.Team and plr.Team.Name or "Civilian")
+	return "CIVILIAN", (teamName ~= "" and teamName or "Civilian")
 end
 
 local function isSameTeam(plr)
@@ -1228,6 +1313,7 @@ end
 
 local function clearTargetOnly()
 	lockedPlayer = nil
+	setLockInputBlock(false)
 	destroyMarker()
 end
 
@@ -1285,16 +1371,19 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	FovCircle.Visible = Config.AimEnabled and Config.UseFov and Config.ShowFovCircle
 
 	if not Config.AimEnabled then
-		if lockedPlayer then clearTargetOnly() end
+		if lockedPlayer or hasActiveLockTarget then clearTargetOnly() end
 		return
 	end
-	if UserInputService:GetFocusedTextBox() then return end
+	if UserInputService:GetFocusedTextBox() then
+		setLockInputBlock(false)
+		return
+	end
 
 	local char = LocalPlayer.Character
 	local myHrp = getHRP(char)
 	local myHum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (cam and myHrp and myHum and myHum.Health > 0) then
-		if lockedPlayer then clearTargetOnly() end
+		if lockedPlayer or hasActiveLockTarget then clearTargetOnly() end
 		return
 	end
 
@@ -1311,6 +1400,7 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	end
 
 	if not targetPart then
+		setLockInputBlock(false)
 		local now = os.clock()
 		if now - lastScan >= 0.12 then
 			lastScan = now
@@ -1323,7 +1413,12 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 		end
 	end
 
-	if not targetPart then return end
+	if not targetPart then
+		setLockInputBlock(false)
+		return
+	end
+
+	setLockInputBlock(true)
 
 	if targetMarker and targetMarker.Adornee ~= targetPart then
 		targetMarker.Adornee = targetPart
@@ -1357,6 +1452,76 @@ track(LocalPlayer.CharacterAdded:Connect(function(char) task.spawn(onCharacter, 
 onCleanup(function()
 	pcall(destroyMarker)
 end)
+
+task.spawn(function()
+	while env.ZenxhubSDCleanup do
+		if Config.NoRecoil or Config.FastReload then
+			local char = LocalPlayer.Character
+			local tool = char and char:FindFirstChildWhichIsA("Tool")
+			if tool then
+				for attr, val in pairs(tool:GetAttributes()) do
+					local la = string.lower(attr)
+					if Config.NoRecoil and type(val) == "number" and (la:find("recoil") or la:find("kick") or la:find("shake") or la:find("spread") or la:find("bloom")) then
+						tool:SetAttribute(attr, 0)
+					elseif Config.FastReload and type(val) == "number" and (la:find("reload") or la:find("cooldown") or la:find("firerate") or la:find("delay")) and val > 0.05 then
+						tool:SetAttribute(attr, 0.05)
+					end
+				end
+				for _, d in ipairs(tool:GetDescendants()) do
+					if d:IsA("NumberValue") or d:IsA("IntValue") then
+						local ln = string.lower(d.Name)
+						if Config.NoRecoil and (ln:find("recoil") or ln:find("kick") or ln:find("shake") or ln:find("spread") or ln:find("bloom")) then
+							d.Value = 0
+						elseif Config.FastReload and (ln:find("reload") or ln:find("cooldown") or ln:find("delay")) and d.Value > 0.05 then
+							d.Value = 0.05
+						end
+					end
+				end
+			end
+			task.wait(0.25)
+		else
+			task.wait(0.4)
+		end
+	end
+end)
+
+track(RunService.Heartbeat:Connect(function()
+	if not (Config.PoliceNoStun or Config.AntiTaser) then return end
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return end
+
+	if hum.PlatformStand then hum.PlatformStand = false end
+	if hum.Sit and not hum.SeatPart then hum.Sit = false end
+
+	local st = hum:GetState()
+	if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Physics then
+		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+	end
+
+	if Config.AntiTaser then
+		if hum.WalkSpeed < 16 and not Config.WalkSpeedEnabled then
+			hum.WalkSpeed = 16
+		end
+		for attr, val in pairs(char:GetAttributes()) do
+			local la = string.lower(attr)
+			if (la:find("tase") or la:find("stun") or la:find("shock") or la:find("ragdoll") or la:find("flash")) and val == true then
+				char:SetAttribute(attr, false)
+			end
+		end
+		local pg = LocalPlayer:FindFirstChild("PlayerGui")
+		if pg then
+			for _, gui in ipairs(pg:GetChildren()) do
+				if gui:IsA("ScreenGui") and gui.Enabled then
+					local gn = string.lower(gui.Name)
+					if gn:find("flash") or gn:find("blind") or gn:find("tase") or gn:find("stun") then
+						gui.Enabled = false
+					end
+				end
+			end
+		end
+	end
+end))
 
 local function findNearestSuspect(maxRange, preferWanted)
 	local char = LocalPlayer.Character
@@ -1481,18 +1646,6 @@ task.spawn(function()
 		end
 	end
 end)
-
-track(RunService.Heartbeat:Connect(function()
-	if not Config.PoliceNoStun then return end
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return end
-	if hum.PlatformStand then hum.PlatformStand = false end
-	local st = hum:GetState()
-	if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown then
-		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
-	end
-end))
 
 local function isGuiChainVisible(inst)
 	local curr = inst
@@ -1751,6 +1904,10 @@ end
 
 env.ZenxhubSDCleanup = function()
 	pcall(function() RunService:UnbindFromRenderStep("ZenxhubSDCamAim") end)
+	setLockInputBlock(false)
+	pcall(function()
+		UserInputService.MouseDeltaSensitivity = 1
+	end)
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
@@ -1769,26 +1926,97 @@ CloseBtn.MouseButton1Click:Connect(function()
 	if env.ZenxhubSDCleanup then env.ZenxhubSDCleanup() end
 end)
 
+local function isAliveCharacter(plr)
+	if not plr or not plr.Parent then return false, nil, nil, nil end
+	local pChar = plr.Character
+	if not pChar or not pChar.Parent or not pChar:IsDescendantOf(Workspace) then
+		return false, nil, nil, nil
+	end
+	local hrp = getHRP(pChar)
+	local hum = pChar:FindFirstChildOfClass("Humanoid")
+	if not (hrp and hum and hum.Health > 0) then
+		return false, nil, nil, nil
+	end
+	if hum:GetState() == Enum.HumanoidStateType.Dead then
+		return false, nil, nil, nil
+	end
+	return true, pChar, hrp, hum
+end
+
+local function isConfirmedPolice(plr)
+	local alive, pChar = isAliveCharacter(plr)
+	if not alive or not pChar then return false, "" end
+
+	local faction, roleLabel = getPlayerFactionAndRole(plr)
+	if faction == "CRIMINAL" or faction == "CIVILIAN" then
+		return false, ""
+	end
+
+	local hasPoliceTeam = false
+	if plr.Team and plr.Team.Name ~= "" then
+		local tLow = string.lower(plr.Team.Name)
+		if isExactLawKeyword(tLow) and not isExactCriminalKeyword(tLow) then
+			hasPoliceTeam = true
+		end
+	end
+
+	local hasPoliceGear = false
+	for _, item in ipairs(pChar:GetChildren()) do
+		if item:IsA("Tool") or item:IsA("Accessory") then
+			local iname = string.lower(item.Name)
+			if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) or iname:find("police", 1, true) or iname:find("sheriff", 1, true) or iname:find("swat", 1, true) then
+				hasPoliceGear = true
+				break
+			end
+		end
+	end
+	if not hasPoliceGear then
+		local bp = plr:FindFirstChild("Backpack")
+		if bp then
+			for _, item in ipairs(bp:GetChildren()) do
+				if item:IsA("Tool") then
+					local iname = string.lower(item.Name)
+					if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) then
+						hasPoliceGear = true
+						break
+					end
+				end
+			end
+		end
+	end
+
+	if faction == "POLICE" and (hasPoliceTeam or hasPoliceGear) then
+		return true, roleLabel
+	end
+	return false, ""
+end
+
 task.spawn(function()
 	while env.ZenxhubSDCleanup do
 		local char = LocalPlayer.Character
 		local myHrp = getHRP(char)
-		local activePlayers = {}
+		local validUserIds = {}
 
 		for _, plr in ipairs(Players:GetPlayers()) do
 			if plr ~= LocalPlayer then
-				activePlayers[plr] = true
+				validUserIds[tostring(plr.UserId)] = true
 			end
 		end
 
 		for key, _ in pairs(espPool) do
-			if typeof(key) == "Instance" and key:IsA("Player") and not activePlayers[key] then
-				removeSingleEsp(key)
+			if type(key) == "string" then
+				local uid = key:match("^[PCW]_(.+)$")
+				if uid and not validUserIds[uid] then
+					removeSingleEsp(key)
+				end
 			end
 		end
 		for key, _ in pairs(highlightPool) do
-			if typeof(key) == "Instance" and key:IsA("Player") and not activePlayers[key] then
-				removeSingleHighlight(key)
+			if type(key) == "string" then
+				local uid = key:match("^[PCW]_(.+)$")
+				if uid and not validUserIds[uid] then
+					removeSingleHighlight(key)
+				end
 			end
 		end
 
@@ -1797,17 +2025,16 @@ task.spawn(function()
 		elseif myHrp then
 			for _, plr in ipairs(Players:GetPlayers()) do
 				if plr ~= LocalPlayer then
-					local pChar = plr.Character
-					local hrp = getHRP(pChar)
-					local hum = pChar and pChar:FindFirstChildOfClass("Humanoid")
-					if hrp and hum and hum.Health > 0 then
+					local pKey = "P_" .. tostring(plr.UserId)
+					local alive, pChar, hrp, hum = isAliveCharacter(plr)
+					if alive and hrp and hum then
 						local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
 						local _, roleLabel = getPlayerFactionAndRole(plr)
 						local color = (Config.ShowTeamColor and plr.Team) and plr.TeamColor.Color or Theme.Accent
 						local label = string.format("%s [%s]\nHP: %d | %dm", plr.DisplayName, roleLabel, math.floor(hum.Health), dist)
-						makeEspTag(plr, hrp, "PlayerESP", label, color)
+						makeEspTag(pKey, hrp, "PlayerESP", label, color)
 					else
-						removeSingleEsp(plr)
+						removeSingleEsp(pKey)
 					end
 				end
 			end
@@ -1818,13 +2045,13 @@ task.spawn(function()
 		else
 			for _, plr in ipairs(Players:GetPlayers()) do
 				if plr ~= LocalPlayer then
-					local pChar = plr.Character
-					local hum = pChar and pChar:FindFirstChildOfClass("Humanoid")
-					if pChar and hum and hum.Health > 0 then
+					local pKey = "P_" .. tostring(plr.UserId)
+					local alive, pChar = isAliveCharacter(plr)
+					if alive and pChar then
 						local color = (Config.ShowTeamColor and plr.Team) and plr.TeamColor.Color or Theme.Accent
-						syncHighlight(plr, "PlayerHL", pChar, color, Color3.new(1, 1, 1), 0.45, 0.05)
+						syncHighlight(pKey, "PlayerHL", pChar, color, Color3.new(1, 1, 1), 0.45, 0.05)
 					else
-						removeSingleHighlight(plr)
+						removeSingleHighlight(pKey)
 					end
 				end
 			end
@@ -1837,12 +2064,10 @@ task.spawn(function()
 			for _, plr in ipairs(Players:GetPlayers()) do
 				if plr ~= LocalPlayer then
 					local cKey = "C_" .. tostring(plr.UserId)
-					local pChar = plr.Character
-					local hrp = getHRP(pChar)
-					local hum = pChar and pChar:FindFirstChildOfClass("Humanoid")
-					if hrp and hum and hum.Health > 0 then
-						local faction, roleLabel = getPlayerFactionAndRole(plr)
-						if faction == "POLICE" then
+					local alive, pChar, hrp, hum = isAliveCharacter(plr)
+					if alive and pChar and hrp and hum then
+						local isCop, roleLabel = isConfirmedPolice(plr)
+						if isCop then
 							local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
 							local label = string.format("👮 %s [%s]\nHP: %d | %dm", plr.DisplayName, roleLabel, math.floor(hum.Health), dist)
 							makeEspTag(cKey, hrp, "PoliceESP", label, Theme.Accent)
@@ -1870,10 +2095,8 @@ task.spawn(function()
 			for _, plr in ipairs(Players:GetPlayers()) do
 				if plr ~= LocalPlayer then
 					local wKey = "W_" .. tostring(plr.UserId)
-					local pChar = plr.Character
-					local hrp = getHRP(pChar)
-					local hum = pChar and pChar:FindFirstChildOfClass("Humanoid")
-					if hrp and hum and hum.Health > 0 then
+					local alive, pChar, hrp, hum = isAliveCharacter(plr)
+					if alive and pChar and hrp and hum then
 						local isSus, reason = isSuspectOrWanted(plr)
 						if isSus then
 							local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
@@ -1915,13 +2138,43 @@ task.spawn(function()
 			end
 		end
 
+		if not Config.RobberyESP then
+			clearEsp("RobberyESP")
+		elseif myHrp then
+			for _, obj in ipairs(Workspace:GetDescendants()) do
+				if obj:IsA("BasePart") or obj:IsA("Model") then
+					local lower = string.lower(obj.Name)
+					if lower:find("bank") or lower:find("vault") or lower:find("jewel") or lower:find("store") or lower:find("blackmarket") or lower:find("black market") or lower:find("smuggl") or lower:find("safe") or lower:find("heist") then
+						local part = obj:IsA("BasePart") and obj or obj.PrimaryPart or obj:FindFirstChildWhichIsA("BasePart", true)
+						if part and part.Parent then
+							local dist = math.floor((part.Position - myHrp.Position).Magnitude)
+							if dist <= 2500 then
+								local isOpen = true
+								for attr, val in pairs(obj:GetAttributes()) do
+									local la = string.lower(attr)
+									if (la:find("open") or la:find("rob") or la:find("active") or la:find("ready")) and val == false then
+										isOpen = false
+									elseif (la:find("cool") or la:find("lock") or la:find("robbed")) and val == true then
+										isOpen = false
+									end
+								end
+								local statusTxt = isOpen and "MỞ" or "ĐÓNG"
+								local col = isOpen and Theme.Warn or Theme.SubText
+								makeEspTag("R_" .. tostring(part), part, "RobberyESP", string.format("🏦 %s [%s | %dm]", obj.Name, statusTxt, dist), col)
+							end
+						end
+					end
+				end
+			end
+		end
+
 		task.wait(0.6)
 	end
 end)
 
 task.spawn(function()
 	while env.ZenxhubSDCleanup do
-		if Config.InstantPrompt or Config.AutoInteractJobs then
+		if Config.InstantPrompt or Config.AutoInteractJobs or Config.AutoCollectCash or Config.AutoSellSmuggle then
 			local char = LocalPlayer.Character
 			local myHrp = getHRP(char)
 			for _, obj in ipairs(Workspace:GetDescendants()) do
@@ -1929,16 +2182,23 @@ task.spawn(function()
 					if Config.InstantPrompt then
 						pcall(function() obj.HoldDuration = 0 end)
 					end
-					if Config.AutoInteractJobs and myHrp and obj.Parent and obj.Parent:IsA("BasePart") then
+					if myHrp and obj.Parent and obj.Parent:IsA("BasePart") and fireproximityprompt then
 						local dist = (obj.Parent.Position - myHrp.Position).Magnitude
-						if dist <= Config.InteractRange and fireproximityprompt then
+						if Config.AutoInteractJobs and dist <= Config.InteractRange then
 							pcall(fireproximityprompt, obj)
+						else
+							local fullTxt = string.lower((obj.ActionText or "") .. " " .. (obj.ObjectText or "") .. " " .. obj.Name .. " " .. obj.Parent.Name)
+							if Config.AutoCollectCash and dist <= 25 and (fullTxt:find("cash") or fullTxt:find("money") or fullTxt:find("collect") or fullTxt:find("grab") or fullTxt:find("take") or fullTxt:find("loot") or fullTxt:find("bag")) then
+								pcall(fireproximityprompt, obj)
+							elseif Config.AutoSellSmuggle and dist <= 25 and (fullTxt:find("sell") or fullTxt:find("smuggl") or fullTxt:find("deliver") or fullTxt:find("exchange") or fullTxt:find("black market")) then
+								pcall(fireproximityprompt, obj)
+							end
 						end
 					end
 				end
 			end
 		end
-		task.wait(0.5)
+		task.wait(0.35)
 	end
 end)
 
@@ -2009,6 +2269,7 @@ local function isPePedalActive(vSeat)
 	return false
 end
 
+local lastFlipTime = 0
 track(RunService.Heartbeat:Connect(function(dt)
 	local char = LocalPlayer.Character
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
@@ -2016,6 +2277,63 @@ track(RunService.Heartbeat:Connect(function(dt)
 
 	local model, vSeat, root = getSeatedVehicle(hum)
 	if not root then return end
+
+	if Config.InstantBrake and not UserInputService:GetFocusedTextBox() then
+		if UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+
+	if Config.AutoFlipCar and root.CFrame.UpVector.Y < 0.25 then
+		local now = os.clock()
+		if now - lastFlipTime > 0.6 then
+			lastFlipTime = now
+			local pos = root.Position + Vector3.new(0, 3, 0)
+			local look = root.CFrame.LookVector
+			local flatLook = Vector3.new(look.X, 0, look.Z)
+			if flatLook.Magnitude < 0.05 then flatLook = Vector3.new(0, 0, -1) end
+			if model then
+				model:PivotTo(CFrame.lookAt(pos, pos + flatLook))
+			else
+				root.CFrame = CFrame.lookAt(pos, pos + flatLook)
+			end
+			root.AssemblyLinearVelocity = Vector3.zero
+			root.AssemblyAngularVelocity = Vector3.zero
+		end
+	end
+
+	if (Config.VehicleRepairGod or Config.NoTirePop) and model then
+		for attr, val in pairs(model:GetAttributes()) do
+			local la = string.lower(attr)
+			if Config.VehicleRepairGod and type(val) == "number" and (la:find("health") or la:find("hp") or la:find("durability")) then
+				local maxHp = model:GetAttribute("MaxHealth") or model:GetAttribute("MaxHP") or 1000
+				if val < maxHp then
+					model:SetAttribute(attr, maxHp)
+				end
+			elseif Config.NoTirePop and (la:find("pop") or la:find("flat") or la:find("puncture") or la:find("spike")) and val == true then
+				model:SetAttribute(attr, false)
+			end
+		end
+		for _, d in ipairs(model:GetDescendants()) do
+			if Config.VehicleRepairGod and (d:IsA("NumberValue") or d:IsA("IntValue")) then
+				local ln = string.lower(d.Name)
+				if (ln:find("health") or ln:find("hp") or ln:find("durability")) and d.Value < 1000 then
+					d.Value = 1000
+				end
+			elseif Config.NoTirePop and d:IsA("BoolValue") then
+				local ln = string.lower(d.Name)
+				if (ln:find("pop") or ln:find("flat") or ln:find("puncture") or ln:find("spike")) and d.Value == true then
+					d.Value = false
+				end
+			elseif Config.NoTirePop and d:IsA("BasePart") then
+				local pn = string.lower(d.Name)
+				if pn:find("wheel") or pn:find("tire") then
+					d.CustomPhysicalProperties = PhysicalProperties.new(1, 2, 0.2, 1, 1)
+				end
+			end
+		end
+	end
 
 	if Config.CarSpeedEnabled then
 		if model then
@@ -2138,9 +2456,9 @@ end))
 local tAim = addTab("Aimbot Lock", "🎯")
 local tPolice = addTab("Cảnh Sát", "👮")
 local tEsp = addTab("Định Vị ESP", "👁️")
-local tJob = addTab("Công Việc", "💼")
+local tJob = addTab("Cướp & Farm", "💼")
 local tCar = addTab("Xe & Di Chuyển", "🏎️")
-local tMisc = addTab("Tiện Ích", "⚙️")
+local tMisc = addTab("Hệ Thống", "⚙️")
 
 tAim:Section("Khóa Mục Tiêu (Camlock + FOV)")
 aimToggleRef = tAim:Toggle("Bật Lock Mục Tiêu", false, function(v)
@@ -2184,8 +2502,19 @@ tAim:Toggle("Kiểm Tra Vật Cản (Wall Check)", true, function(v)
 	Config.WallCheck = v
 end)
 
+tAim:Section("Hỗ Trợ Bắn Súng & Giao Tranh")
+tAim:Toggle("Giảm Giật & Tụ Tâm (No Recoil/Spread)", false, function(v)
+	Config.NoRecoil = v
+end)
+tAim:Toggle("Nạp Đạn & Bắn Nhanh (Fast Reload)", false, function(v)
+	Config.FastReload = v
+end)
+tAim:Toggle("Chống Choáng Súng Điện & Mù (Anti-Taser)", false, function(v)
+	Config.AntiTaser = v
+end)
+
 tPolice:Section("ESP Cảnh Sát (Cho Phe Cướp)")
-tPolice:Toggle("ESP Cảnh Sát", false, function(v)
+tPolice:Toggle("ESP Cảnh Sát (Chỉ Người Sống & Đúng Phe)", false, function(v)
 	Config.PoliceEsp = v
 	if not v then
 		clearEsp("PoliceESP")
@@ -2248,21 +2577,31 @@ tEsp:Toggle("Tô Sáng Toàn Thân (Highlight)", false, function(v)
 end)
 tEsp:Toggle("Hiển Thị Theo Màu Team", true, function(v) Config.ShowTeamColor = v end)
 
-tEsp:Section("Tiền & Vật Phẩm Thành Phố")
+tEsp:Section("Tiền & Điểm Cướp Thành Phố")
 tEsp:Toggle("ESP Tiền / ATM / Hòm Hàng", false, function(v)
 	Config.ItemCashESP = v
 	if not v then clearEsp("ItemCashESP") end
 end)
+tEsp:Toggle("ESP Địa Điểm Cướp (Mở/Đóng)", false, function(v)
+	Config.RobberyESP = v
+	if not v then clearEsp("RobberyESP") end
+end)
 
-tJob:Section("Hỗ Trợ Làm Việc & Tương Tác")
+tJob:Section("Hỗ Trợ Phe Cướp & Farm Tiền")
+tJob:Toggle("Tự Động Gom Tiền / Nhặt Đồ Rơi", false, function(v) Config.AutoCollectCash = v end)
+tJob:Toggle("Tự Động Bán Hàng Lậu (Smuggler)", false, function(v) Config.AutoSellSmuggle = v end)
 tJob:Toggle("Bấm E Tức Thì (Instant Prompt)", false, function(v) Config.InstantPrompt = v end)
-tJob:Toggle("Tự Động Tương Tác Gần (Auto Job)", false, function(v) Config.AutoInteractJobs = v end)
+tJob:Toggle("Tự Động Tương Tác Mọi Thứ Gần", false, function(v) Config.AutoInteractJobs = v end)
 tJob:Slider("Tầm Tự Động Tương Tác", 5, 50, 25, " studs", function(v) Config.InteractRange = v end)
 
 tCar:Section("Chỉnh Thông Số Xe (Ngồi Lái)")
 tCar:Toggle("Bật Độ Tốc Độ Xe", false, function(v) Config.CarSpeedEnabled = v end)
 tCar:Slider("Tốc Độ Tối Đa (MaxSpeed)", 60, 600, 160, "", function(v) Config.CarMaxSpeed = v end)
 tCar:Slider("Lực Gia Tốc (Boost Force)", 10, 300, 80, "", function(v) Config.CarBoostForce = v end)
+tCar:Toggle("Tự Động Lật Xe Khi Lật Ngửa", false, function(v) Config.AutoFlipCar = v end)
+tCar:Toggle("Sửa Xe & Bất Tử Độ Bền Xe", false, function(v) Config.VehicleRepairGod = v end)
+tCar:Toggle("Chống Xịt Lốp (Anti-Spike Strip)", false, function(v) Config.NoTirePop = v end)
+tCar:Toggle("Phanh Gấp Tức Thì (Phím Space)", false, function(v) Config.InstantBrake = v end)
 
 tCar:Section("Speed Xe PE (Bàn Đạp Màn Hình)")
 tCar:Toggle("Bật Speed Xe PE", false, function(v) Config.PeSpeedEnabled = v end)
