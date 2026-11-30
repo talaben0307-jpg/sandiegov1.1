@@ -288,7 +288,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 16, 0, 0),
 	Size = UDim2.new(1, -90, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ ZENXHUB | SAN DIEGO V2.1",
+	Text = "⚡ ZENXHUB | SAN DIEGO V2.5",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -787,7 +787,7 @@ local Config = {
 	FovRadius = 150,
 	MaxLockDistance = 250,
 	AimPart = "Head",
-	AimPrediction = 0.04,
+	AimPrediction = 0.08,
 	AimHeightOffset = 0.15,
 	AimSideOffset = 0,
 	TeamCheck = true,
@@ -825,7 +825,9 @@ local Config = {
 	NoTirePop = false,
 	InstantBrake = false,
 	WalkSpeedEnabled = false,
-	WalkSpeed = 32,
+	WalkSpeed = 24,
+	SafeSpeedCap = true,
+	InfStamina = false,
 	Fly = false,
 	FlySpeed = 65,
 	NoClip = false,
@@ -865,6 +867,7 @@ local aimToggleRef = nil
 local hasActiveLockTarget = false
 local prevMouseBehavior = nil
 local prevMouseIconEnabled = nil
+local lockedCamCFrame = nil
 
 local function getHRP(model)
 	if not model then return nil end
@@ -914,6 +917,7 @@ local function setLockInputBlock(active)
 		end
 	elseif hasActiveLockTarget then
 		hasActiveLockTarget = false
+		lockedCamCFrame = nil
 		if prevMouseBehavior then
 			UserInputService.MouseBehavior = prevMouseBehavior
 			prevMouseBehavior = nil
@@ -1108,6 +1112,40 @@ local function isSameTeam(plr)
 	return false
 end
 
+local function getOverheadStarCount(plr)
+	if not (plr and plr.Character) then return 0 end
+	local stars = 0
+	for _, obj in ipairs(plr.Character:GetDescendants()) do
+		if obj:IsA("GuiObject") and obj.Visible then
+			local n = string.lower(obj.Name)
+			if n:find("star", 1, true) or n:find("wanted", 1, true) then
+				local count = 0
+				for _, ch in ipairs(obj:GetChildren()) do
+					if ch:IsA("GuiObject") and ch.Visible then
+						local cn = string.lower(ch.Name)
+						if cn:find("star", 1, true) or cn:find("fill", 1, true) or cn:find("icon", 1, true) then
+							count += 1
+						end
+					end
+				end
+				if count >= 1 and count <= 5 then
+					stars = math.max(stars, count)
+				end
+			end
+			if obj:IsA("TextLabel") and obj.Text ~= "" then
+				local sCount = 0
+				for _ in obj.Text:gmatch("★") do
+					sCount += 1
+				end
+				if sCount >= 1 and sCount <= 5 then
+					stars = math.max(stars, sCount)
+				end
+			end
+		end
+	end
+	return stars
+end
+
 local function parseValidStars(raw)
 	if type(raw) == "number" then
 		local n = math.floor(raw)
@@ -1130,7 +1168,7 @@ local function isSuspectOrWanted(plr)
 		return false, "Police"
 	end
 
-	local wantedStars = 0
+	local wantedStars = getOverheadStarCount(plr)
 	local hasWantedBool = false
 
 	for _, container in ipairs({ plr, plr.Character }) do
@@ -1166,17 +1204,6 @@ local function isSuspectOrWanted(plr)
 					end
 				end
 			end
-		end
-	end
-
-	local ohText = select(1, getOverheadRoleInfo(plr))
-	if ohText ~= "" then
-		local starMatches = 0
-		for _ in ohText:gmatch("★") do
-			starMatches += 1
-		end
-		if starMatches >= 1 and starMatches <= 5 then
-			wantedStars = math.max(wantedStars, starMatches)
 		end
 	end
 
@@ -1259,12 +1286,12 @@ end
 
 local function isPlayerTargetable(plr, myPos, checkWall)
 	if not plr or plr == LocalPlayer or not plr.Parent then return nil end
+	local char = plr.Character
+	if not char or not char.Parent or Players:GetPlayerFromCharacter(char) ~= plr then return nil end
 	if isSameTeam(plr) then return nil end
 
-	local char = plr.Character
-	if not char or not char.Parent then return nil end
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return nil end
+	if not hum or hum.Health <= 0 or hum:GetState() == Enum.HumanoidStateType.Dead then return nil end
 
 	local part = getAimPart(char)
 	if not (part and part:IsA("BasePart")) then return nil end
@@ -1290,7 +1317,7 @@ local function findBestTargetInFov()
 	local bestPlr, bestScore = nil, math.huge
 
 	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= LocalPlayer and p.Character then
+		if p ~= LocalPlayer and p.Character and Players:GetPlayerFromCharacter(p.Character) == p then
 			local part = isPlayerTargetable(p, hrp.Position, true)
 			if part then
 				local sp, onScreen = cam:WorldToViewportPoint(part.Position)
@@ -1360,6 +1387,19 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
 	end
 end))
 
+local function computeTrackingAimPoint(targetPart, cam)
+	local vel = targetPart.AssemblyLinearVelocity
+	local camPos = cam.CFrame.Position
+	local dist = (targetPart.Position - camPos).Magnitude
+	local travelTime = math.clamp(dist / 360, 0, 0.25)
+	local predFactor = math.max(Config.AimPrediction, travelTime * 0.45)
+	local rightVec = cam.CFrame.RightVector
+	return targetPart.Position
+		+ vel * predFactor
+		+ Vector3.new(0, Config.AimHeightOffset, 0)
+		+ rightVec * Config.AimSideOffset
+end
+
 local lastScan = 0
 RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, function()
 	local cam = Workspace.CurrentCamera
@@ -1402,7 +1442,7 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	if not targetPart then
 		setLockInputBlock(false)
 		local now = os.clock()
-		if now - lastScan >= 0.12 then
+		if now - lastScan >= 0.08 then
 			lastScan = now
 			local best = findBestTargetInFov()
 			if best and best.Character then
@@ -1419,23 +1459,29 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	end
 
 	setLockInputBlock(true)
+	UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 
 	if targetMarker and targetMarker.Adornee ~= targetPart then
 		targetMarker.Adornee = targetPart
 	end
 
-	local vel = targetPart.AssemblyLinearVelocity
+	local aimPoint = computeTrackingAimPoint(targetPart, cam)
 	local camPos = cam.CFrame.Position
-	local rightVec = cam.CFrame.RightVector
-	local aimPoint = targetPart.Position
-		+ vel * Config.AimPrediction
-		+ Vector3.new(0, Config.AimHeightOffset, 0)
-		+ rightVec * Config.AimSideOffset
-
 	if (aimPoint - camPos).Magnitude > 0.1 then
-		cam.CFrame = CFrame.lookAt(camPos, aimPoint)
+		local desiredCF = CFrame.lookAt(camPos, aimPoint)
+		lockedCamCFrame = desiredCF
+		cam.CFrame = desiredCF
 	end
 end)
+
+track(RunService.RenderStepped:Connect(function()
+	if Config.AimEnabled and hasActiveLockTarget and lockedPlayer and lockedCamCFrame then
+		local cam = Workspace.CurrentCamera
+		if cam then
+			cam.CFrame = lockedCamCFrame
+		end
+	end
+end))
 
 local function onCharacter(char)
 	clearTargetOnly()
@@ -1485,37 +1531,98 @@ task.spawn(function()
 	end
 end)
 
-track(RunService.Heartbeat:Connect(function()
-	if not (Config.PoliceNoStun or Config.AntiTaser) then return end
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if not hum or hum.Health <= 0 then return end
-
-	if hum.PlatformStand then hum.PlatformStand = false end
-	if hum.Sit and not hum.SeatPart then hum.Sit = false end
-
-	local st = hum:GetState()
-	if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Physics then
-		hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+local function releaseTaserAndRagdoll(char, hum)
+	for _, obj in ipairs(char:GetDescendants()) do
+		if obj:IsA("WeldConstraint") or obj:IsA("BallSocketConstraint") or obj:IsA("HingeConstraint") or obj:IsA("RopeConstraint") or obj:IsA("RodConstraint") then
+			local n = string.lower(obj.Name)
+			if n:find("tase", 1, true) or n:find("stun", 1, true) or n:find("ragdoll", 1, true) or n:find("shock", 1, true) or n:find("prong", 1, true) then
+				pcall(function() obj:Destroy() end)
+			end
+		elseif obj:IsA("BodyVelocity") or obj:IsA("BodyPosition") or obj:IsA("BodyGyro") or obj:IsA("LinearVelocity") or obj:IsA("VectorForce") then
+			local n = string.lower(obj.Name)
+			if n:find("tase", 1, true) or n:find("stun", 1, true) or n:find("ragdoll", 1, true) or n:find("shock", 1, true) then
+				pcall(function() obj:Destroy() end)
+			end
+		elseif obj:IsA("BasePart") then
+			obj.Anchored = false
+			obj.CanCollide = (obj.Name ~= "HumanoidRootPart")
+		end
 	end
 
-	if Config.AntiTaser then
+	for attr, val in pairs(char:GetAttributes()) do
+		local la = string.lower(attr)
+		if (la:find("tase", 1, true) or la:find("stun", 1, true) or la:find("shock", 1, true) or la:find("ragdoll", 1, true) or la:find("flash", 1, true) or la:find("immobil", 1, true)) and val == true then
+			pcall(function() char:SetAttribute(attr, false) end)
+		end
+	end
+
+	if hum then
+		hum.PlatformStand = false
+		if hum.Sit and not hum.SeatPart then
+			hum.Sit = false
+		end
+		local st = hum:GetState()
+		if st == Enum.HumanoidStateType.Ragdoll or st == Enum.HumanoidStateType.FallingDown or st == Enum.HumanoidStateType.Physics or st == Enum.HumanoidStateType.Seated then
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+			pcall(function() hum:ChangeState(Enum.HumanoidStateType.Running) end)
+		end
 		if hum.WalkSpeed < 16 and not Config.WalkSpeedEnabled then
 			hum.WalkSpeed = 16
 		end
-		for attr, val in pairs(char:GetAttributes()) do
-			local la = string.lower(attr)
-			if (la:find("tase") or la:find("stun") or la:find("shock") or la:find("ragdoll") or la:find("flash")) and val == true then
-				char:SetAttribute(attr, false)
-			end
+		if hum.JumpPower < 50 and hum.UseJumpPower then
+			hum.JumpPower = 50
 		end
+	end
+end
+
+track(RunService.Heartbeat:Connect(function()
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (char and hum) or hum.Health <= 0 then return end
+
+	if Config.PoliceNoStun or Config.AntiTaser then
+		releaseTaserAndRagdoll(char, hum)
+	end
+
+	if Config.AntiTaser then
 		local pg = LocalPlayer:FindFirstChild("PlayerGui")
 		if pg then
 			for _, gui in ipairs(pg:GetChildren()) do
 				if gui:IsA("ScreenGui") and gui.Enabled then
 					local gn = string.lower(gui.Name)
-					if gn:find("flash") or gn:find("blind") or gn:find("tase") or gn:find("stun") then
+					if gn:find("flash", 1, true) or gn:find("blind", 1, true) or gn:find("tase", 1, true) or gn:find("stun", 1, true) then
 						gui.Enabled = false
+					end
+				end
+			end
+		end
+	end
+
+	if Config.InfStamina then
+		for _, container in ipairs({ LocalPlayer, char }) do
+			for attr, val in pairs(container:GetAttributes()) do
+				local la = string.lower(attr)
+				if type(val) == "number" and (la:find("stamina", 1, true) or la:find("energy", 1, true) or la:find("sprint", 1, true)) then
+					local maxAttr = container:GetAttribute("Max" .. attr) or container:GetAttribute("MaxStamina") or container:GetAttribute("MaxEnergy") or 100
+					if val < maxAttr then
+						pcall(function() container:SetAttribute(attr, maxAttr) end)
+					end
+				elseif (la:find("exhaust", 1, true) or la:find("tired", 1, true) or la:find("fatigue", 1, true)) and val == true then
+					pcall(function() container:SetAttribute(attr, false) end)
+				end
+			end
+			for _, v in ipairs(container:GetDescendants()) do
+				if v:IsA("NumberValue") or v:IsA("IntValue") then
+					local ln = string.lower(v.Name)
+					if ln:find("stamina", 1, true) or ln:find("energy", 1, true) or ln:find("sprint", 1, true) then
+						if v.Value < 100 then
+							v.Value = 100
+						end
+					end
+				elseif v:IsA("BoolValue") then
+					local ln = string.lower(v.Name)
+					if (ln:find("exhaust", 1, true) or ln:find("tired", 1, true) or ln:find("fatigue", 1, true)) and v.Value == true then
+						v.Value = false
 					end
 				end
 			end
@@ -1530,7 +1637,7 @@ local function findNearestSuspect(maxRange, preferWanted)
 
 	local bestPlr, bestHrp, bestDist = nil, nil, maxRange
 	for _, plr in ipairs(Players:GetPlayers()) do
-		if plr ~= LocalPlayer and not isSameTeam(plr) and plr.Character then
+		if plr ~= LocalPlayer and not isSameTeam(plr) and plr.Character and Players:GetPlayerFromCharacter(plr.Character) == plr then
 			local hrp = getHRP(plr.Character)
 			local hum = plr.Character:FindFirstChildOfClass("Humanoid")
 			if hrp and hum and hum.Health > 0 then
@@ -1929,7 +2036,7 @@ end)
 local function isAliveCharacter(plr)
 	if not plr or not plr.Parent then return false, nil, nil, nil end
 	local pChar = plr.Character
-	if not pChar or not pChar.Parent or not pChar:IsDescendantOf(Workspace) then
+	if not pChar or not pChar.Parent or not pChar:IsDescendantOf(Workspace) or Players:GetPlayerFromCharacter(pChar) ~= plr then
 		return false, nil, nil, nil
 	end
 	local hrp = getHRP(pChar)
@@ -1948,45 +2055,83 @@ local function isConfirmedPolice(plr)
 	if not alive or not pChar then return false, "" end
 
 	local faction, roleLabel = getPlayerFactionAndRole(plr)
-	if faction == "CRIMINAL" or faction == "CIVILIAN" then
+	if faction == "CRIMINAL" then
 		return false, ""
 	end
 
-	local hasPoliceTeam = false
 	if plr.Team and plr.Team.Name ~= "" then
 		local tLow = string.lower(plr.Team.Name)
 		if isExactLawKeyword(tLow) and not isExactCriminalKeyword(tLow) then
-			hasPoliceTeam = true
+			return true, plr.Team.Name
 		end
 	end
 
-	local hasPoliceGear = false
 	for _, item in ipairs(pChar:GetChildren()) do
 		if item:IsA("Tool") or item:IsA("Accessory") then
 			local iname = string.lower(item.Name)
 			if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) or iname:find("police", 1, true) or iname:find("sheriff", 1, true) or iname:find("swat", 1, true) then
-				hasPoliceGear = true
-				break
+				return true, (roleLabel ~= "" and roleLabel or "Police")
 			end
 		end
 	end
-	if not hasPoliceGear then
-		local bp = plr:FindFirstChild("Backpack")
-		if bp then
-			for _, item in ipairs(bp:GetChildren()) do
-				if item:IsA("Tool") then
-					local iname = string.lower(item.Name)
-					if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) then
-						hasPoliceGear = true
-						break
-					end
+
+	local bp = plr:FindFirstChild("Backpack")
+	if bp then
+		for _, item in ipairs(bp:GetChildren()) do
+			if item:IsA("Tool") then
+				local iname = string.lower(item.Name)
+				if iname:find("handcuff", 1, true) or iname:find("taser", 1, true) or iname:find("baton", 1, true) then
+					return true, (roleLabel ~= "" and roleLabel or "Police")
 				end
 			end
 		end
 	end
 
-	if faction == "POLICE" and (hasPoliceTeam or hasPoliceGear) then
-		return true, roleLabel
+	if faction == "POLICE" then
+		return true, (roleLabel ~= "" and roleLabel or "Police")
+	end
+
+	return false, ""
+end
+
+local function isWantedWithStarOverhead(plr)
+	local alive, pChar = isAliveCharacter(plr)
+	if not alive or not pChar then return false, "" end
+
+	local faction = getPlayerFactionAndRole(plr)
+	if faction == "POLICE" then
+		return false, ""
+	end
+
+	local stars = getOverheadStarCount(plr)
+	for _, container in ipairs({ plr, pChar }) do
+		for attr, val in pairs(container:GetAttributes()) do
+			local la = string.lower(attr)
+			if la == "wanted" or la == "wantedlevel" or la == "wantedstars" or la == "stars" or la == "star" then
+				stars = math.max(stars, parseValidStars(val))
+			end
+		end
+		for _, desc in ipairs(container:GetChildren()) do
+			if desc:IsA("IntValue") or desc:IsA("NumberValue") or desc:IsA("StringValue") then
+				local ln = string.lower(desc.Name)
+				if ln == "wanted" or ln == "wantedlevel" or ln == "wantedstars" or ln == "stars" or ln == "star" then
+					stars = math.max(stars, parseValidStars(desc.Value))
+				end
+			end
+		end
+		local ls = container:FindFirstChild("leaderstats")
+		if ls then
+			for _, stat in ipairs(ls:GetChildren()) do
+				local ln = string.lower(stat.Name)
+				if ln == "wanted" or ln == "wantedlevel" or ln == "stars" or ln == "star" then
+					stars = math.max(stars, parseValidStars(stat.Value))
+				end
+			end
+		end
+	end
+
+	if stars >= 1 and stars <= 5 then
+		return true, string.format("★%d", stars)
 	end
 	return false, ""
 end
@@ -2097,10 +2242,10 @@ task.spawn(function()
 					local wKey = "W_" .. tostring(plr.UserId)
 					local alive, pChar, hrp, hum = isAliveCharacter(plr)
 					if alive and pChar and hrp and hum then
-						local isSus, reason = isSuspectOrWanted(plr)
-						if isSus then
+						local isWanted, starTag = isWantedWithStarOverhead(plr)
+						if isWanted then
 							local dist = math.floor((hrp.Position - myHrp.Position).Magnitude)
-							local label = string.format("🚨 %s [%s]\nHP: %d | %dm", plr.DisplayName, reason, math.floor(hum.Health), dist)
+							local label = string.format("🚨 %s [%s]\nHP: %d | %dm", plr.DisplayName, starTag, math.floor(hum.Health), dist)
 							makeEspTag(wKey, hrp, "WantedESP", label, Theme.Danger)
 							if Config.WantedHighlight then
 								syncHighlight(wKey, "WantedHL", pChar, Theme.Danger, Theme.Warn, 0.45, 0.05)
@@ -2386,15 +2531,38 @@ track(RunService.Heartbeat:Connect(function(dt)
 	end
 end))
 
+local lastSpeedSet = 0
+track(RunService.Heartbeat:Connect(function()
+	local char = LocalPlayer.Character
+	local hrp = getHRP(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not (hrp and hum) or hum.Health <= 0 then return end
+
+	if Config.WalkSpeedEnabled then
+		local desiredWalk = Config.SafeSpeedCap and math.min(Config.WalkSpeed, 28) or Config.WalkSpeed
+		if hum.MoveDirection.Magnitude > 0.05 then
+			local now = os.clock()
+			if now - lastSpeedSet >= 0.15 and hum.WalkSpeed ~= desiredWalk then
+				lastSpeedSet = now
+				hum.WalkSpeed = desiredWalk
+			end
+			if Config.SafeSpeedCap then
+				local vel = hrp.AssemblyLinearVelocity
+				local flatVel = Vector3.new(vel.X, 0, vel.Z)
+				if flatVel.Magnitude > desiredWalk + 2 then
+					local clamped = flatVel.Unit * desiredWalk
+					hrp.AssemblyLinearVelocity = Vector3.new(clamped.X, vel.Y, clamped.Z)
+				end
+			end
+		end
+	end
+end))
+
 track(RunService.RenderStepped:Connect(function()
 	local char = LocalPlayer.Character
 	local hrp = getHRP(char)
 	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (hrp and hum) then return end
-
-	if Config.WalkSpeedEnabled then
-		hum.WalkSpeed = Config.WalkSpeed
-	end
 
 	if Config.NoClip then
 		for _, p in ipairs(char:GetDescendants()) do
@@ -2483,7 +2651,7 @@ end)
 tAim:Slider("Giới Hạn Khoảng Cách", 20, 500, 250, " studs", function(v)
 	Config.MaxLockDistance = v
 end)
-tAim:Slider("Độ Bù Chuyển Động (x0.01)", 0, 20, 4, "", function(v)
+tAim:Slider("Độ Bù Chuyển Động (x0.01)", 0, 25, 8, "", function(v)
 	Config.AimPrediction = v * 0.01
 end)
 tAim:Slider("Chỉnh Độ Cao Tâm (x0.05)", -20, 20, 3, "", function(v)
@@ -2509,12 +2677,12 @@ end)
 tAim:Toggle("Nạp Đạn & Bắn Nhanh (Fast Reload)", false, function(v)
 	Config.FastReload = v
 end)
-tAim:Toggle("Chống Choáng Súng Điện & Mù (Anti-Taser)", false, function(v)
+tAim:Toggle("Chống Choáng Súng Điện & Anti-Ragdoll", false, function(v)
 	Config.AntiTaser = v
 end)
 
 tPolice:Section("ESP Cảnh Sát (Cho Phe Cướp)")
-tPolice:Toggle("ESP Cảnh Sát (Chỉ Người Sống & Đúng Phe)", false, function(v)
+tPolice:Toggle("ESP Cảnh Sát (Chỉ Cảnh Sát Thật & Còn Sống)", false, function(v)
 	Config.PoliceEsp = v
 	if not v then
 		clearEsp("PoliceESP")
@@ -2527,7 +2695,7 @@ tPolice:Toggle("Highlight Viền Cảnh Sát", true, function(v)
 end)
 
 tPolice:Section("Truy Nã & Bắt Giữ (San Diego CS)")
-tPolice:Toggle("ESP Đối Tượng Truy Nã / Cầm Súng", false, function(v)
+tPolice:Toggle("ESP Đối Tượng Có Sao Truy Nã (★1-★5)", false, function(v)
 	Config.WantedESP = v
 	if not v then
 		clearEsp("WantedESP")
@@ -2610,7 +2778,9 @@ tCar:Slider("Tốc Độ Tối Đa PE", 60, 600, 180, "", function(v) Config.PeM
 
 tCar:Section("Di Chuyển Nhân Vật")
 tCar:Toggle("Tăng Tốc Chạy (WalkSpeed)", false, function(v) Config.WalkSpeedEnabled = v end)
-tCar:Slider("Tốc Độ Chạy", 16, 150, 32, "", function(v) Config.WalkSpeed = v end)
+tCar:Toggle("Giới Hạn Tốc Độ An Toàn (Chống Giật)", true, function(v) Config.SafeSpeedCap = v end)
+tCar:Slider("Tốc Độ Chạy", 16, 150, 24, "", function(v) Config.WalkSpeed = v end)
+tCar:Toggle("Thể Lực Vô Hạn (Inf Stamina)", false, function(v) Config.InfStamina = v end)
 tCar:Toggle("Bật Bay (Fly - WASD + Space)", false, function(v) Config.Fly = v end)
 tCar:Slider("Tốc Độ Bay", 20, 200, 65, "", function(v) Config.FlySpeed = v end)
 tCar:Toggle("Xuyên Tường (NoClip)", false, function(v) Config.NoClip = v end)
