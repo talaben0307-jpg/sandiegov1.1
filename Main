@@ -288,7 +288,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 16, 0, 0),
 	Size = UDim2.new(1, -90, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ ZENXHUB | SAN DIEGO V2.6",
+	Text = "⚡ ZENXHUB | SAN DIEGO V2.7",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -787,7 +787,7 @@ local Config = {
 	FovRadius = 150,
 	MaxLockDistance = 250,
 	AimPart = "Head",
-	AimPrediction = 0.08,
+	AimPrediction = 0.04,
 	AimHeightOffset = 0.15,
 	AimSideOffset = 0,
 	TeamCheck = true,
@@ -864,9 +864,6 @@ end)
 local lockedPlayer = nil
 local targetMarker = nil
 local aimToggleRef = nil
-local hasActiveLockTarget = false
-local lockedCamCFrame = nil
-local savedAutoRotate = nil
 
 local function getHRP(model)
 	if not model then return nil end
@@ -905,57 +902,6 @@ local function createMarker(model)
 	})
 	targetMarker = m
 end
-
-local function setLockInputBlock(active)
-	local char = LocalPlayer.Character
-	local hum = char and char:FindFirstChildOfClass("Humanoid")
-	if active then
-		if not hasActiveLockTarget then
-			hasActiveLockTarget = true
-			if hum then
-				savedAutoRotate = hum.AutoRotate
-				hum.AutoRotate = false
-			end
-		end
-		pcall(function()
-			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
-			UserInputService.MouseDeltaSensitivity = 0
-		end)
-	else
-		hasActiveLockTarget = false
-		lockedCamCFrame = nil
-		if hum then
-			hum.AutoRotate = (savedAutoRotate ~= nil) and savedAutoRotate or true
-		end
-		savedAutoRotate = nil
-		pcall(function()
-			UserInputService.MouseDeltaSensitivity = 1
-			if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
-				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
-			end
-		end)
-	end
-end
-
-track(UserInputService.InputChanged:Connect(function(input)
-	if Config.AimEnabled and hasActiveLockTarget and lockedPlayer and isMove(input) then
-		if input.UserInputType == Enum.UserInputType.MouseMovement then
-			pcall(function()
-				UserInputService.MouseDeltaSensitivity = 0
-			end)
-		end
-	elseif not (Config.AimEnabled and hasActiveLockTarget) then
-		pcall(function()
-			if UserInputService.MouseDeltaSensitivity ~= 1 then
-				UserInputService.MouseDeltaSensitivity = 1
-			end
-		end)
-	end
-end))
-
-onCleanup(function()
-	setLockInputBlock(false)
-end)
 
 local function getOverheadRoleInfo(plr)
 	local texts = {}
@@ -1173,7 +1119,7 @@ local function isSuspectOrWanted(plr)
 		return false, "Police"
 	end
 
-	local wantedStars = getOverheadStarCount(plr)
+	local wantedStars = 0
 	local hasWantedBool = false
 
 	for _, container in ipairs({ plr, plr.Character }) do
@@ -1209,6 +1155,17 @@ local function isSuspectOrWanted(plr)
 					end
 				end
 			end
+		end
+	end
+
+	local ohText = select(1, getOverheadRoleInfo(plr))
+	if ohText ~= "" then
+		local starMatches = 0
+		for _ in ohText:gmatch("★") do
+			starMatches += 1
+		end
+		if starMatches >= 1 and starMatches <= 5 then
+			wantedStars = math.max(wantedStars, starMatches)
 		end
 	end
 
@@ -1345,7 +1302,6 @@ end
 
 local function clearTargetOnly()
 	lockedPlayer = nil
-	setLockInputBlock(false)
 	destroyMarker()
 end
 
@@ -1392,39 +1348,6 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
 	end
 end))
 
-local function computeTrackingAimPoint(targetPart, cam)
-	local vel = targetPart.AssemblyLinearVelocity
-	local camPos = cam.CFrame.Position
-	local dist = (targetPart.Position - camPos).Magnitude
-	local travelTime = math.clamp(dist / 360, 0, 0.25)
-	local predFactor = math.max(Config.AimPrediction, travelTime * 0.45)
-	local rightVec = cam.CFrame.RightVector
-	return targetPart.Position
-		+ vel * predFactor
-		+ Vector3.new(0, Config.AimHeightOffset, 0)
-		+ rightVec * Config.AimSideOffset
-end
-
-local function alignCharacterAndGun(char, hum, myHrp, aimPoint)
-	if not (char and hum and myHrp) or hum.SeatPart then return end
-	hum.AutoRotate = false
-	local flatAim = Vector3.new(aimPoint.X, myHrp.Position.Y, aimPoint.Z)
-	if (flatAim - myHrp.Position).Magnitude > 0.05 then
-		myHrp.CFrame = CFrame.lookAt(myHrp.Position, flatAim)
-	end
-	local tool = char:FindFirstChildWhichIsA("Tool")
-	if tool then
-		for _, part in ipairs(tool:GetDescendants()) do
-			if part:IsA("BasePart") then
-				local pn = string.lower(part.Name)
-				if pn:find("aim", 1, true) or pn:find("muzzle", 1, true) or pn:find("barrel", 1, true) then
-					part.CFrame = CFrame.lookAt(part.Position, aimPoint)
-				end
-			end
-		end
-	end
-end
-
 local lastScan = 0
 RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, function()
 	local cam = Workspace.CurrentCamera
@@ -1436,19 +1359,16 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	FovCircle.Visible = Config.AimEnabled and Config.UseFov and Config.ShowFovCircle
 
 	if not Config.AimEnabled then
-		if lockedPlayer or hasActiveLockTarget then clearTargetOnly() end
+		if lockedPlayer then clearTargetOnly() end
 		return
 	end
-	if UserInputService:GetFocusedTextBox() then
-		setLockInputBlock(false)
-		return
-	end
+	if UserInputService:GetFocusedTextBox() then return end
 
 	local char = LocalPlayer.Character
 	local myHrp = getHRP(char)
 	local myHum = char and char:FindFirstChildOfClass("Humanoid")
 	if not (cam and myHrp and myHum and myHum.Health > 0) then
-		if lockedPlayer or hasActiveLockTarget then clearTargetOnly() end
+		if lockedPlayer then clearTargetOnly() end
 		return
 	end
 
@@ -1465,9 +1385,8 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	end
 
 	if not targetPart then
-		setLockInputBlock(false)
 		local now = os.clock()
-		if now - lastScan >= 0.08 then
+		if now - lastScan >= 0.12 then
 			lastScan = now
 			local best = findBestTargetInFov()
 			if best and best.Character then
@@ -1478,35 +1397,24 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 		end
 	end
 
-	if not targetPart then
-		setLockInputBlock(false)
-		return
-	end
-
-	setLockInputBlock(true)
+	if not targetPart then return end
 
 	if targetMarker and targetMarker.Adornee ~= targetPart then
 		targetMarker.Adornee = targetPart
 	end
 
-	local aimPoint = computeTrackingAimPoint(targetPart, cam)
+	local vel = targetPart.AssemblyLinearVelocity
 	local camPos = cam.CFrame.Position
+	local rightVec = cam.CFrame.RightVector
+	local aimPoint = targetPart.Position
+		+ vel * Config.AimPrediction
+		+ Vector3.new(0, Config.AimHeightOffset, 0)
+		+ rightVec * Config.AimSideOffset
+
 	if (aimPoint - camPos).Magnitude > 0.1 then
-		local desiredCF = CFrame.lookAt(camPos, aimPoint)
-		lockedCamCFrame = desiredCF
-		cam.CFrame = desiredCF
-		alignCharacterAndGun(char, myHum, myHrp, aimPoint)
+		cam.CFrame = CFrame.lookAt(camPos, aimPoint)
 	end
 end)
-
-track(RunService.RenderStepped:Connect(function()
-	if Config.AimEnabled and hasActiveLockTarget and lockedPlayer and lockedCamCFrame then
-		local cam = Workspace.CurrentCamera
-		if cam then
-			cam.CFrame = lockedCamCFrame
-		end
-	end
-end))
 
 local function onCharacter(char)
 	clearTargetOnly()
@@ -2036,7 +1944,6 @@ end
 
 env.ZenxhubSDCleanup = function()
 	pcall(function() RunService:UnbindFromRenderStep("ZenxhubSDCamAim") end)
-	setLockInputBlock(false)
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
@@ -2673,7 +2580,7 @@ end)
 tAim:Slider("Giới Hạn Khoảng Cách", 20, 500, 250, " studs", function(v)
 	Config.MaxLockDistance = v
 end)
-tAim:Slider("Độ Bù Chuyển Động (x0.01)", 0, 25, 8, "", function(v)
+tAim:Slider("Độ Bù Chuyển Động (x0.01)", 0, 20, 4, "", function(v)
 	Config.AimPrediction = v * 0.01
 end)
 tAim:Slider("Chỉnh Độ Cao Tâm (x0.05)", -20, 20, 3, "", function(v)
