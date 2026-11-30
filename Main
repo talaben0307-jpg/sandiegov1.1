@@ -288,7 +288,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 16, 0, 0),
 	Size = UDim2.new(1, -90, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ ZENXHUB | SAN DIEGO V2.5",
+	Text = "⚡ ZENXHUB | SAN DIEGO V2.6",
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -865,9 +865,8 @@ local lockedPlayer = nil
 local targetMarker = nil
 local aimToggleRef = nil
 local hasActiveLockTarget = false
-local prevMouseBehavior = nil
-local prevMouseIconEnabled = nil
 local lockedCamCFrame = nil
+local savedAutoRotate = nil
 
 local function getHRP(model)
 	if not model then return nil end
@@ -908,28 +907,37 @@ local function createMarker(model)
 end
 
 local function setLockInputBlock(active)
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
 	if active then
 		if not hasActiveLockTarget then
 			hasActiveLockTarget = true
-			prevMouseBehavior = UserInputService.MouseBehavior
-			prevMouseIconEnabled = UserInputService.MouseIconEnabled
-			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+			if hum then
+				savedAutoRotate = hum.AutoRotate
+				hum.AutoRotate = false
+			end
 		end
-	elseif hasActiveLockTarget then
+		pcall(function()
+			UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
+			UserInputService.MouseDeltaSensitivity = 0
+		end)
+	else
 		hasActiveLockTarget = false
 		lockedCamCFrame = nil
-		if prevMouseBehavior then
-			UserInputService.MouseBehavior = prevMouseBehavior
-			prevMouseBehavior = nil
+		if hum then
+			hum.AutoRotate = (savedAutoRotate ~= nil) and savedAutoRotate or true
 		end
-		if prevMouseIconEnabled ~= nil then
-			UserInputService.MouseIconEnabled = prevMouseIconEnabled
-			prevMouseIconEnabled = nil
-		end
+		savedAutoRotate = nil
+		pcall(function()
+			UserInputService.MouseDeltaSensitivity = 1
+			if UserInputService.MouseBehavior == Enum.MouseBehavior.LockCenter then
+				UserInputService.MouseBehavior = Enum.MouseBehavior.Default
+			end
+		end)
 	end
 end
 
-track(UserInputService.InputChanged:Connect(function(input, gp)
+track(UserInputService.InputChanged:Connect(function(input)
 	if Config.AimEnabled and hasActiveLockTarget and lockedPlayer and isMove(input) then
 		if input.UserInputType == Enum.UserInputType.MouseMovement then
 			pcall(function()
@@ -938,7 +946,7 @@ track(UserInputService.InputChanged:Connect(function(input, gp)
 		end
 	elseif not (Config.AimEnabled and hasActiveLockTarget) then
 		pcall(function()
-			if UserInputService.MouseDeltaSensitivity == 0 then
+			if UserInputService.MouseDeltaSensitivity ~= 1 then
 				UserInputService.MouseDeltaSensitivity = 1
 			end
 		end)
@@ -947,9 +955,6 @@ end))
 
 onCleanup(function()
 	setLockInputBlock(false)
-	pcall(function()
-		UserInputService.MouseDeltaSensitivity = 1
-	end)
 end)
 
 local function getOverheadRoleInfo(plr)
@@ -1400,6 +1405,26 @@ local function computeTrackingAimPoint(targetPart, cam)
 		+ rightVec * Config.AimSideOffset
 end
 
+local function alignCharacterAndGun(char, hum, myHrp, aimPoint)
+	if not (char and hum and myHrp) or hum.SeatPart then return end
+	hum.AutoRotate = false
+	local flatAim = Vector3.new(aimPoint.X, myHrp.Position.Y, aimPoint.Z)
+	if (flatAim - myHrp.Position).Magnitude > 0.05 then
+		myHrp.CFrame = CFrame.lookAt(myHrp.Position, flatAim)
+	end
+	local tool = char:FindFirstChildWhichIsA("Tool")
+	if tool then
+		for _, part in ipairs(tool:GetDescendants()) do
+			if part:IsA("BasePart") then
+				local pn = string.lower(part.Name)
+				if pn:find("aim", 1, true) or pn:find("muzzle", 1, true) or pn:find("barrel", 1, true) then
+					part.CFrame = CFrame.lookAt(part.Position, aimPoint)
+				end
+			end
+		end
+	end
+end
+
 local lastScan = 0
 RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, function()
 	local cam = Workspace.CurrentCamera
@@ -1459,7 +1484,6 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 	end
 
 	setLockInputBlock(true)
-	UserInputService.MouseBehavior = Enum.MouseBehavior.LockCenter
 
 	if targetMarker and targetMarker.Adornee ~= targetPart then
 		targetMarker.Adornee = targetPart
@@ -1471,6 +1495,7 @@ RunService:BindToRenderStep("ZenxhubSDCamAim", Enum.RenderPriority.Last.Value, f
 		local desiredCF = CFrame.lookAt(camPos, aimPoint)
 		lockedCamCFrame = desiredCF
 		cam.CFrame = desiredCF
+		alignCharacterAndGun(char, myHum, myHrp, aimPoint)
 	end
 end)
 
@@ -2012,9 +2037,6 @@ end
 env.ZenxhubSDCleanup = function()
 	pcall(function() RunService:UnbindFromRenderStep("ZenxhubSDCamAim") end)
 	setLockInputBlock(false)
-	pcall(function()
-		UserInputService.MouseDeltaSensitivity = 1
-	end)
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
