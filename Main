@@ -1,4 +1,4 @@
-local VERSION = "v2.4"
+local VERSION = "v2.5"
 
 local cloneref = cloneref or function(o) return o end
 local Players = cloneref(game:GetService("Players"))
@@ -190,14 +190,20 @@ local Config = {
 	PoliceEsp = false,
 	NameEsp = false,
 	DistanceEsp = false,
+	TracerEsp = false,
 	BlockPeVehicle = false,
 	InfStamina = false,
+	NoFallDamage = false,
+	NoRagdoll = false,
 	ShowAimButton = true,
+	ShowFovCircle = true,
 	AimLockActive = false,
 	AimFov = 180,
 	AimSmooth = 0.35,
 	AimTeamCheck = true,
-	NoFallDamage = false,
+	AimPart = "Head",
+	CameraFov = 70,
+	CustomCamFov = false,
 	MenuKey = Enum.KeyCode.RightShift,
 }
 
@@ -239,6 +245,31 @@ onCleanup(function()
 	pcall(function() AimHudGui:Destroy() end)
 	pcall(function() EspFolder:Destroy() end)
 end)
+
+local FovCircle = create("Frame", {
+	Name = "AimFovCircle",
+	Parent = AimHudGui,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(Config.AimFov * 2, Config.AimFov * 2),
+	BackgroundTransparency = 1,
+	Visible = Config.ShowFovCircle,
+	ZIndex = 8,
+}, {
+	create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+	stroke(Theme.Accent, 1.5, 0.3),
+})
+
+local function updateFovCircleVisual()
+	if isCleanedUp then return end
+	local diam = Config.AimFov * 2
+	FovCircle.Size = UDim2.fromOffset(diam, diam)
+	FovCircle.Visible = Config.ShowFovCircle and (Config.ShowAimButton or Config.AimLockActive)
+	local s = FovCircle:FindFirstChildOfClass("UIStroke")
+	if s then
+		s.Color = Config.AimLockActive and Theme.Good or Theme.Accent
+	end
+end
 
 local function createCrosshairIcon(parent, sizePx, defaultColor)
 	local holder = create("Frame", {
@@ -361,6 +392,7 @@ local function refreshAimButtonVisual()
 		setAimCrosshairColor(Theme.Accent)
 		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.Background })
 	end
+	updateFovCircleVisual()
 end
 
 track(AimScreenBtn.Activated:Connect(function()
@@ -377,7 +409,7 @@ local Main = create("Frame", {
 	Parent = MainGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.new(0, 420, 0, 355),
+	Size = UDim2.new(0, 420, 0, 360),
 	BackgroundColor3 = Theme.Background,
 	BackgroundTransparency = 0.08,
 }, { corner(14) })
@@ -389,7 +421,7 @@ local function updateScale()
 	local cam = Workspace.CurrentCamera
 	if cam then
 		local vs = cam.ViewportSize
-		Scale.Scale = math.clamp(math.min(vs.X / 470, vs.Y / 405), 0.55, 1)
+		Scale.Scale = math.clamp(math.min(vs.X / 470, vs.Y / 410), 0.55, 1)
 	end
 end
 updateScale()
@@ -537,7 +569,7 @@ local Page = create("ScrollingFrame", {
 })
 
 local function addSectionHeader(titleText)
-	local lbl = create("TextLabel", {
+	return create("TextLabel", {
 		Parent = Page,
 		BackgroundTransparency = 1,
 		Size = UDim2.new(1, 0, 0, 20),
@@ -547,7 +579,6 @@ local function addSectionHeader(titleText)
 		TextColor3 = Theme.Accent,
 		TextXAlignment = Enum.TextXAlignment.Left,
 	})
-	return lbl
 end
 
 local function addInfoRow(labelText)
@@ -746,6 +777,49 @@ local function addSlider(text, min, max, default, suffix, decimals, callback)
 	end))
 end
 
+local function addSelector(text, options, defaultIdx, callback)
+	local f = create("Frame", {
+		Parent = Page,
+		Size = UDim2.new(1, 0, 0, 36),
+		BackgroundColor3 = Theme.Element,
+		BackgroundTransparency = 0.25,
+	}, { corner(8), stroke(Theme.Stroke, 1, 0.3) })
+
+	create("TextLabel", {
+		Parent = f,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 0),
+		Size = UDim2.new(1, -130, 1, 0),
+		Font = Enum.Font.Gotham,
+		Text = text,
+		TextSize = 12,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+
+	local idx = math.clamp(defaultIdx or 1, 1, #options)
+	local btn = create("TextButton", {
+		Parent = f,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -10, 0.5, 0),
+		Size = UDim2.new(0, 108, 0, 24),
+		BackgroundColor3 = Theme.Off,
+		Font = Enum.Font.GothamBold,
+		Text = tostring(options[idx]),
+		TextSize = 11,
+		TextColor3 = Theme.Accent,
+		AutoButtonColor = false,
+		ZIndex = 4,
+	}, { corner(6) })
+
+	track(btn.Activated:Connect(function()
+		idx = (idx % #options) + 1
+		local val = options[idx]
+		btn.Text = tostring(val)
+		if callback then task.spawn(pcall, callback, val) end
+	end))
+end
+
 local function addActionButton(text, callback)
 	local f = create("Frame", {
 		Parent = Page,
@@ -933,7 +1007,7 @@ local function getPlayerFaction(plr)
 	end
 
 	for _, s in ipairs(candidates) do
-		if s == "pe" or s:find("police", 1, true) or s:find("cop", 1, true) or s:find("sheriff", 1, true) or s:find("swat", 1, true) or s:find("law", 1, true) or s:find(" cảnh sát", 1, true) then
+		if s == "pe" or s:find("police", 1, true) or s:find("cop", 1, true) or s:find("sheriff", 1, true) or s:find("swat", 1, true) or s:find("law", 1, true) or s:find("cảnh sát", 1, true) then
 			return "Police"
 		end
 		if s:find("crim", 1, true) or s:find("robber", 1, true) or s:find("gang", 1, true) or s:find("outlaw", 1, true) or s:find("thief", 1, true) or s:find("tội phạm", 1, true) or s:find("cướp", 1, true) then
@@ -957,10 +1031,22 @@ end
 
 local function getAimPart(char)
 	if not char then return nil end
-	return char:FindFirstChild("Head")
-		or char:FindFirstChild("UpperTorso")
-		or char:FindFirstChild("Torso")
-		or char:FindFirstChild("HumanoidRootPart")
+	if Config.AimPart == "Head" then
+		return char:FindFirstChild("Head")
+			or char:FindFirstChild("UpperTorso")
+			or char:FindFirstChild("Torso")
+			or char:FindFirstChild("HumanoidRootPart")
+	elseif Config.AimPart == "Torso" then
+		return char:FindFirstChild("UpperTorso")
+			or char:FindFirstChild("Torso")
+			or char:FindFirstChild("HumanoidRootPart")
+			or char:FindFirstChild("Head")
+	else
+		return char:FindFirstChild("HumanoidRootPart")
+			or char:FindFirstChild("UpperTorso")
+			or char:FindFirstChild("Torso")
+			or char:FindFirstChild("Head")
+	end
 end
 
 local function isValidAimTarget(plr)
@@ -1018,8 +1104,17 @@ local function stepAimLock()
 	cam.CFrame = cam.CFrame:Lerp(goalCF, Config.AimSmooth)
 end
 
+local function applyCustomCameraFov()
+	if not Config.CustomCamFov then return end
+	local cam = Workspace.CurrentCamera
+	if cam and math.abs(cam.FieldOfView - Config.CameraFov) > 0.2 then
+		cam.FieldOfView = Config.CameraFov
+	end
+end
+
 local highlights = {}
 local espTags = {}
+local espTracers = {}
 
 local function removePlayerEsp(plr)
 	local hl = highlights[plr]
@@ -1032,6 +1127,11 @@ local function removePlayerEsp(plr)
 		pcall(function() tag.Gui:Destroy() end)
 		espTags[plr] = nil
 	end
+	local tr = espTracers[plr]
+	if tr then
+		pcall(function() tr:Destroy() end)
+		espTracers[plr] = nil
+	end
 end
 
 local function clearAllEsp()
@@ -1043,6 +1143,10 @@ local function clearAllEsp()
 		pcall(function() tag.Gui:Destroy() end)
 	end
 	table.clear(espTags)
+	for _, tr in pairs(espTracers) do
+		pcall(function() tr:Destroy() end)
+	end
+	table.clear(espTracers)
 end
 
 local function getEspColorForFaction(faction)
@@ -1089,9 +1193,48 @@ local function ensurePlayerTag(plr, adorneePart)
 	return entry
 end
 
+local function updateTracerLine(plr, targetWorldPos, col)
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+	local sp, onScreen = cam:WorldToViewportPoint(targetWorldPos)
+	local line = espTracers[plr]
+	if not onScreen or sp.Z <= 0 then
+		if line then line.Visible = false end
+		return
+	end
+
+	if not line or not line.Parent then
+		line = create("Frame", {
+			Name = "ZenxTracer",
+			Parent = EspFolder,
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BorderSizePixel = 0,
+			ZIndex = 2,
+		})
+		espTracers[plr] = line
+	end
+
+	local vs = cam.ViewportSize
+	local startPt = Vector2.new(vs.X * 0.5, vs.Y)
+	local endPt = Vector2.new(sp.X, sp.Y)
+	local delta = endPt - startPt
+	local dist = delta.Magnitude
+	if dist < 2 then
+		line.Visible = false
+		return
+	end
+
+	line.Visible = true
+	line.BackgroundColor3 = col
+	line.BackgroundTransparency = 0.25
+	line.Size = UDim2.fromOffset(dist, 1.5)
+	line.Position = UDim2.fromOffset((startPt.X + endPt.X) * 0.5, (startPt.Y + endPt.Y) * 0.5)
+	line.Rotation = math.deg(math.atan2(delta.Y, delta.X))
+end
+
 local function syncEsp()
 	local anyFaction = Config.CriminalEsp or Config.PoliceEsp
-	local anyExtra = Config.NameEsp or Config.DistanceEsp
+	local anyExtra = Config.NameEsp or Config.DistanceEsp or Config.TracerEsp
 	if not (anyFaction or anyExtra) then
 		clearAllEsp()
 		return
@@ -1139,7 +1282,7 @@ local function syncEsp()
 						end
 					end
 
-					if anyExtra then
+					if Config.NameEsp or Config.DistanceEsp then
 						local entry = ensurePlayerTag(plr, root)
 						local parts = {}
 						if Config.NameEsp then
@@ -1155,20 +1298,26 @@ local function syncEsp()
 						pcall(function() espTags[plr].Gui:Destroy() end)
 						espTags[plr] = nil
 					end
+
+					if Config.TracerEsp then
+						updateTracerLine(plr, root.Position, displayCol)
+					elseif espTracers[plr] then
+						pcall(function() espTracers[plr]:Destroy() end)
+						espTracers[plr] = nil
+					end
 				end
 			end
 		end
 	end
 
 	for plr in pairs(highlights) do
-		if not active[plr] then
-			removePlayerEsp(plr)
-		end
+		if not active[plr] then removePlayerEsp(plr) end
 	end
 	for plr in pairs(espTags) do
-		if not active[plr] then
-			removePlayerEsp(plr)
-		end
+		if not active[plr] then removePlayerEsp(plr) end
+	end
+	for plr in pairs(espTracers) do
+		if not active[plr] then removePlayerEsp(plr) end
 	end
 end
 
@@ -1383,23 +1532,35 @@ local function enforceInfStamina()
 end
 
 local lastFallVelY = 0
-local function enforceNoFallDamage()
-	if not Config.NoFallDamage then return end
+local function enforceCharacterSafety()
 	local char = LocalPlayer.Character
 	if not char then return end
 	local root = char:FindFirstChild("HumanoidRootPart")
 	local hum = char:FindFirstChildOfClass("Humanoid")
-	if root then
+
+	if Config.NoFallDamage and root then
 		local vy = root.AssemblyLinearVelocity.Y
 		if vy < -42 and lastFallVelY < -42 then
 			root.AssemblyLinearVelocity = Vector3.new(root.AssemblyLinearVelocity.X, -22, root.AssemblyLinearVelocity.Z)
 		end
 		lastFallVelY = vy
 	end
+
 	if hum then
-		pcall(function()
-			hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
-		end)
+		if Config.NoFallDamage then
+			pcall(function()
+				hum:SetStateEnabled(Enum.HumanoidStateType.FallingDown, false)
+			end)
+		end
+		if Config.NoRagdoll then
+			pcall(function()
+				hum:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, false)
+				hum:SetStateEnabled(Enum.HumanoidStateType.Physics, false)
+				if hum:GetState() == Enum.HumanoidStateType.Ragdoll or hum:GetState() == Enum.HumanoidStateType.Physics then
+					hum:ChangeState(Enum.HumanoidStateType.GettingUp)
+				end
+			end)
+		end
 	end
 end
 
@@ -1469,9 +1630,11 @@ local function cleanupScript()
 	Config.PoliceEsp = false
 	Config.NameEsp = false
 	Config.DistanceEsp = false
+	Config.TracerEsp = false
 	Config.BlockPeVehicle = false
 	Config.InfStamina = false
 	Config.NoFallDamage = false
+	Config.NoRagdoll = false
 	Config.AimLockActive = false
 	aimTargetPlayer = nil
 	clearAllEsp()
@@ -1495,11 +1658,49 @@ env.ZenxSanDiegoCleanup = cleanupScript
 
 addToggle("Hiện Nút AIM Trên Màn Hình", true, function(v)
 	Config.ShowAimButton = v
-	AimHudGui.Enabled = v
+	AimHudGui.Enabled = v or Config.ShowFovCircle
+	AimScreenBtn.Visible = v
 	if not v then
 		Config.AimLockActive = false
 		aimTargetPlayer = nil
-		refreshAimButtonVisual()
+	end
+	refreshAimButtonVisual()
+end)
+
+addToggle("Hiện Vòng FOV Aim", true, function(v)
+	Config.ShowFovCircle = v
+	AimHudGui.Enabled = v or Config.ShowAimButton
+	updateFovCircleVisual()
+end)
+
+addToggle("Aim Team Check (Bỏ Qua Đồng Đội)", true, function(v)
+	Config.AimTeamCheck = v
+end)
+
+addSelector("Vị Trí Khóa Aim", { "Head", "Torso", "Root" }, 1, function(opt)
+	Config.AimPart = opt
+end)
+
+addSlider("Độ Mượt Aim", 0.05, 1, 0.35, "", 2, function(v)
+	Config.AimSmooth = v
+end)
+
+addSlider("Bán Kính FOV Aim", 50, 450, 180, "px", 0, function(v)
+	Config.AimFov = v
+	updateFovCircleVisual()
+end)
+
+addToggle("Tùy Chỉnh FOV Camera", false, function(v)
+	Config.CustomCamFov = v
+	if v then
+		applyCustomCameraFov()
+	end
+end)
+
+addSlider("FOV Camera", 40, 120, 70, "°", 0, function(v)
+	Config.CameraFov = v
+	if Config.CustomCamFov then
+		applyCustomCameraFov()
 	end
 end)
 
@@ -1523,6 +1724,11 @@ addToggle("ESP Khoảng Cách (m)", false, function(v)
 	syncEsp()
 end)
 
+addToggle("ESP Tracer", false, function(v)
+	Config.TracerEsp = v
+	syncEsp()
+end)
+
 addToggle("Chặn Người PE Lên Xe", false, function(v)
 	Config.BlockPeVehicle = v
 	enforcePeNoVehicle()
@@ -1540,16 +1746,8 @@ addToggle("Giảm Sốc Rơi Tự Do", false, function(v)
 	Config.NoFallDamage = v
 end)
 
-addToggle("Aim Team Check (Bỏ Qua Đồng Đội)", true, function(v)
-	Config.AimTeamCheck = v
-end)
-
-addSlider("Độ Mượt Aim", 0.05, 1, 0.35, "", 2, function(v)
-	Config.AimSmooth = v
-end)
-
-addSlider("Bán Kính FOV Aim", 50, 450, 180, "px", 0, function(v)
-	Config.AimFov = v
+addToggle("Chống Ragdoll", false, function(v)
+	Config.NoRagdoll = v
 end)
 
 addActionButton("Phá Cổng Gần Đây", function(btn)
@@ -1588,6 +1786,9 @@ track(RunService.RenderStepped:Connect(function()
 	if Config.AimLockActive then
 		stepAimLock()
 	end
+	if Config.CustomCamFov then
+		applyCustomCameraFov()
+	end
 end))
 
 local lastSlowTick = 0
@@ -1600,8 +1801,8 @@ track(RunService.Heartbeat:Connect(function()
 	if Config.BlockPeVehicle then
 		enforcePeNoVehicle()
 	end
-	if Config.NoFallDamage then
-		enforceNoFallDamage()
+	if Config.NoFallDamage or Config.NoRagdoll then
+		enforceCharacterSafety()
 	end
 
 	local now = os.clock()
@@ -1609,7 +1810,7 @@ track(RunService.Heartbeat:Connect(function()
 		lastHomeTick = now
 		pcall(updateHomeStats)
 	end
-	if now - lastSlowTick >= 0.3 then
+	if now - lastSlowTick >= 0.2 then
 		lastSlowTick = now
 		pcall(syncEsp)
 	end
@@ -1622,3 +1823,4 @@ end))
 refreshStatReferences()
 updateHomeStats()
 refreshAimButtonVisual()
+updateFovCircleVisual()
