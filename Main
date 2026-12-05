@@ -1,4 +1,4 @@
-local VERSION = "v2.2"
+local VERSION = "v2.3"
 
 local cloneref = cloneref or function(o) return o end
 local Players = cloneref(game:GetService("Players"))
@@ -237,22 +237,110 @@ onCleanup(function()
 	pcall(function() EspFolder:Destroy() end)
 end)
 
+local function createCrosshairIcon(parent, sizePx, defaultColor)
+	local holder = create("Frame", {
+		Name = "CrosshairLogo",
+		Parent = parent,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(sizePx, sizePx),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+	})
+
+	local ring = create("Frame", {
+		Parent = holder,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(math.floor(sizePx * 0.56), math.floor(sizePx * 0.56)),
+		BackgroundTransparency = 1,
+		ZIndex = 12,
+	}, {
+		create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+		stroke(defaultColor, 1.5, 0.1),
+	})
+
+	local dot = create("Frame", {
+		Parent = holder,
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(3, 3),
+		BackgroundColor3 = defaultColor,
+		ZIndex = 13,
+	}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+
+	local armLen = math.max(4, math.floor(sizePx * 0.22))
+	local topLine = create("Frame", {
+		Parent = holder,
+		AnchorPoint = Vector2.new(0.5, 0),
+		Position = UDim2.new(0.5, 0, 0, 1),
+		Size = UDim2.fromOffset(1.5, armLen),
+		BackgroundColor3 = defaultColor,
+		ZIndex = 12,
+	})
+	local botLine = create("Frame", {
+		Parent = holder,
+		AnchorPoint = Vector2.new(0.5, 1),
+		Position = UDim2.new(0.5, 0, 1, -1),
+		Size = UDim2.fromOffset(1.5, armLen),
+		BackgroundColor3 = defaultColor,
+		ZIndex = 12,
+	})
+	local leftLine = create("Frame", {
+		Parent = holder,
+		AnchorPoint = Vector2.new(0, 0.5),
+		Position = UDim2.new(0, 1, 0.5, 0),
+		Size = UDim2.fromOffset(armLen, 1.5),
+		BackgroundColor3 = defaultColor,
+		ZIndex = 12,
+	})
+	local rightLine = create("Frame", {
+		Parent = holder,
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -1, 0.5, 0),
+		Size = UDim2.fromOffset(armLen, 1.5),
+		BackgroundColor3 = defaultColor,
+		ZIndex = 12,
+	})
+
+	local ringStroke = ring:FindFirstChildOfClass("UIStroke")
+	local lines = { topLine, botLine, leftLine, rightLine }
+
+	return function(col)
+		if ringStroke then ringStroke.Color = col end
+		dot.BackgroundColor3 = col
+		for _, ln in ipairs(lines) do
+			ln.BackgroundColor3 = col
+		end
+	end
+end
+
 local AimScreenBtn = create("TextButton", {
 	Name = "AimScreenBtn",
 	Parent = AimHudGui,
 	AnchorPoint = Vector2.new(1, 0.5),
 	Position = UDim2.new(1, -24, 0.5, 0),
-	Size = UDim2.new(0, 62, 0, 62),
+	Size = UDim2.new(0, 64, 0, 64),
 	BackgroundColor3 = Theme.Background,
 	BackgroundTransparency = 0.12,
-	Font = Enum.Font.GothamBold,
-	Text = "AIM\nOFF",
-	TextSize = 12,
-	TextColor3 = Theme.Text,
+	Text = "",
 	AutoButtonColor = false,
 	ZIndex = 10,
 }, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
-local aimBtnStroke = addAccentStroke(AimScreenBtn, 2)
+addAccentStroke(AimScreenBtn, 2)
+local setAimCrosshairColor = createCrosshairIcon(AimScreenBtn, 28, Theme.Accent)
+local aimStateBadge = create("TextLabel", {
+	Parent = AimScreenBtn,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -4),
+	Size = UDim2.new(1, -6, 0, 13),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBold,
+	Text = "AIM OFF",
+	TextSize = 9,
+	TextColor3 = Theme.Muted,
+	ZIndex = 13,
+})
 local aimBtnWasDragged = makeDraggable(AimScreenBtn, AimScreenBtn)
 
 local aimTargetPlayer = nil
@@ -260,12 +348,14 @@ local aimTargetPlayer = nil
 local function refreshAimButtonVisual()
 	if isCleanedUp then return end
 	if Config.AimLockActive then
-		AimScreenBtn.Text = "AIM\nON"
-		AimScreenBtn.TextColor3 = Theme.Good
+		aimStateBadge.Text = "AIM ON"
+		aimStateBadge.TextColor3 = Theme.Good
+		setAimCrosshairColor(Theme.Good)
 		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.PanelAlt })
 	else
-		AimScreenBtn.Text = "AIM\nOFF"
-		AimScreenBtn.TextColor3 = Theme.Text
+		aimStateBadge.Text = "AIM OFF"
+		aimStateBadge.TextColor3 = Theme.Muted
+		setAimCrosshairColor(Theme.Accent)
 		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.Background })
 	end
 end
@@ -372,16 +462,43 @@ local FloatBtn = create("TextButton", {
 	Parent = FloatGui,
 	BackgroundColor3 = Theme.Background,
 	BackgroundTransparency = 0.1,
-	Position = UDim2.new(0, 28, 0.5, -26),
-	Size = UDim2.new(0, 52, 0, 52),
-	Font = Enum.Font.GothamBold,
-	Text = "ZENX",
-	TextSize = 12,
-	TextColor3 = Theme.Accent,
+	Position = UDim2.new(0, 28, 0.5, -28),
+	Size = UDim2.new(0, 56, 0, 56),
+	Text = "",
 	AutoButtonColor = false,
 	ZIndex = 5,
 }, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
 addAccentStroke(FloatBtn, 2)
+create("Frame", {
+	Parent = FloatBtn,
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.new(0.5, 0, 0.5, -6),
+	Size = UDim2.fromOffset(18, 18),
+	BackgroundColor3 = Theme.PanelAlt,
+	ZIndex = 6,
+}, {
+	create("UICorner", { CornerRadius = UDim.new(1, 0) }),
+	stroke(Theme.Accent, 1.5, 0.15),
+	create("Frame", {
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+		Size = UDim2.fromOffset(6, 6),
+		BackgroundColor3 = Theme.Accent2,
+		ZIndex = 7,
+	}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) }),
+})
+create("TextLabel", {
+	Parent = FloatBtn,
+	AnchorPoint = Vector2.new(0.5, 1),
+	Position = UDim2.new(0.5, 0, 1, -5),
+	Size = UDim2.new(1, -4, 0, 12),
+	BackgroundTransparency = 1,
+	Font = Enum.Font.GothamBold,
+	Text = "ZENX",
+	TextSize = 9,
+	TextColor3 = Theme.Accent,
+	ZIndex = 7,
+})
 local floatWasDragged = makeDraggable(FloatBtn, FloatBtn)
 
 local menuVisible = true
@@ -777,7 +894,7 @@ local function getPlayerFaction(plr)
 	end
 
 	for _, s in ipairs(candidates) do
-		if s == "pe" or s:find("police", 1, true) or s:find("cop", 1, true) or s:find("sheriff", 1, true) or s:find("swat", 1, true) or s:find("law", 1, true) or s:find("cảnh sát", 1, true) then
+		if s == "pe" or s:find("police", 1, true) or s:find("cop", 1, true) or s:find("sheriff", 1, true) or s:find("swat", 1, true) or s:find("law", 1, true) or s:find(" cảnh sát", 1, true) then
 			return "Police"
 		end
 		if s:find("crim", 1, true) or s:find("robber", 1, true) or s:find("gang", 1, true) or s:find("outlaw", 1, true) or s:find("thief", 1, true) or s:find("tội phạm", 1, true) or s:find("cướp", 1, true) then
