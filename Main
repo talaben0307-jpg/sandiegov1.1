@@ -1,4 +1,4 @@
-local VERSION = "v2.1"
+local VERSION = "v2.2"
 
 local cloneref = cloneref or function(o) return o end
 local Players = cloneref(game:GetService("Players"))
@@ -190,6 +190,11 @@ local Config = {
 	PoliceEsp = false,
 	BlockPeVehicle = false,
 	InfStamina = false,
+	ShowAimButton = true,
+	AimLockActive = false,
+	AimFov = 170,
+	AimSmooth = 0.35,
+	AimTeamCheck = true,
 	MenuKey = Enum.KeyCode.RightShift,
 }
 
@@ -211,6 +216,15 @@ local FloatGui = create("ScreenGui", {
 	Parent = parentGui,
 })
 
+local AimHudGui = create("ScreenGui", {
+	Name = "ZenxSanDiegoAimHud",
+	ResetOnSpawn = false,
+	Enabled = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder = 102,
+	Parent = parentGui,
+})
+
 local EspFolder = create("Folder", {
 	Name = "ZenxSanDiegoEspFolder",
 	Parent = parentGui,
@@ -219,15 +233,58 @@ local EspFolder = create("Folder", {
 onCleanup(function()
 	pcall(function() MainGui:Destroy() end)
 	pcall(function() FloatGui:Destroy() end)
+	pcall(function() AimHudGui:Destroy() end)
 	pcall(function() EspFolder:Destroy() end)
 end)
+
+local AimScreenBtn = create("TextButton", {
+	Name = "AimScreenBtn",
+	Parent = AimHudGui,
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -24, 0.5, 0),
+	Size = UDim2.new(0, 62, 0, 62),
+	BackgroundColor3 = Theme.Background,
+	BackgroundTransparency = 0.12,
+	Font = Enum.Font.GothamBold,
+	Text = "AIM\nOFF",
+	TextSize = 12,
+	TextColor3 = Theme.Text,
+	AutoButtonColor = false,
+	ZIndex = 10,
+}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+local aimBtnStroke = addAccentStroke(AimScreenBtn, 2)
+local aimBtnWasDragged = makeDraggable(AimScreenBtn, AimScreenBtn)
+
+local aimTargetPlayer = nil
+
+local function refreshAimButtonVisual()
+	if isCleanedUp then return end
+	if Config.AimLockActive then
+		AimScreenBtn.Text = "AIM\nON"
+		AimScreenBtn.TextColor3 = Theme.Good
+		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.PanelAlt })
+	else
+		AimScreenBtn.Text = "AIM\nOFF"
+		AimScreenBtn.TextColor3 = Theme.Text
+		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.Background })
+	end
+end
+
+track(AimScreenBtn.Activated:Connect(function()
+	if isCleanedUp or aimBtnWasDragged() then return end
+	Config.AimLockActive = not Config.AimLockActive
+	if not Config.AimLockActive then
+		aimTargetPlayer = nil
+	end
+	refreshAimButtonVisual()
+end))
 
 local Main = create("Frame", {
 	Name = "Main",
 	Parent = MainGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.new(0, 440, 0, 355),
+	Size = UDim2.new(0, 440, 0, 365),
 	BackgroundColor3 = Theme.Background,
 	BackgroundTransparency = 0.08,
 }, { corner(14) })
@@ -239,7 +296,7 @@ local function updateScale()
 	local cam = Workspace.CurrentCamera
 	if cam then
 		local vs = cam.ViewportSize
-		Scale.Scale = math.clamp(math.min(vs.X / 490, vs.Y / 405), 0.55, 1)
+		Scale.Scale = math.clamp(math.min(vs.X / 490, vs.Y / 415), 0.55, 1)
 	end
 end
 updateScale()
@@ -742,6 +799,69 @@ local function isPePlayer(plr)
 	return false
 end
 
+local function getAimPart(char)
+	if not char then return nil end
+	return char:FindFirstChild("Head")
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChild("HumanoidRootPart")
+end
+
+local function isValidAimTarget(plr)
+	if not plr or plr == LocalPlayer or not plr.Parent then return false end
+	if Config.AimTeamCheck and LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then
+		return false
+	end
+	local char = plr.Character
+	if not (char and char.Parent) then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return false end
+	return getAimPart(char) ~= nil
+end
+
+local function getClosestAimTarget()
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+
+	local vs = cam.ViewportSize
+	local center = Vector2.new(vs.X * 0.5, vs.Y * 0.5)
+	local bestPlr, bestDist = nil, Config.AimFov
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isValidAimTarget(plr) then
+			local part = getAimPart(plr.Character)
+			local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+			if onScreen and sp.Z > 0 then
+				local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestPlr = plr
+				end
+			end
+		end
+	end
+
+	return bestPlr
+end
+
+local function stepAimLock()
+	if not Config.AimLockActive then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+
+	if not isValidAimTarget(aimTargetPlayer) then
+		aimTargetPlayer = getClosestAimTarget()
+	end
+	if not aimTargetPlayer or not aimTargetPlayer.Character then return end
+
+	local part = getAimPart(aimTargetPlayer.Character)
+	if not part then return end
+
+	local camPos = cam.CFrame.Position
+	local goalCF = CFrame.lookAt(camPos, part.Position)
+	cam.CFrame = cam.CFrame:Lerp(goalCF, Config.AimSmooth)
+end
+
 local highlights = {}
 
 local function removePlayerHighlight(plr)
@@ -1088,6 +1208,8 @@ local function cleanupScript()
 	Config.PoliceEsp = false
 	Config.BlockPeVehicle = false
 	Config.InfStamina = false
+	Config.AimLockActive = false
+	aimTargetPlayer = nil
 	clearAllHighlights()
 	restoreSeats()
 	table.clear(staminaCache.values)
@@ -1106,6 +1228,16 @@ local function cleanupScript()
 end
 
 env.ZenxSanDiegoCleanup = cleanupScript
+
+addToggle(MainPage, "Hiện Nút AIM Trên Màn Hình", true, function(v)
+	Config.ShowAimButton = v
+	AimHudGui.Enabled = v
+	if not v then
+		Config.AimLockActive = false
+		aimTargetPlayer = nil
+		refreshAimButtonVisual()
+	end
+end)
 
 addToggle(MainPage, "ESP Tội Phạm (Criminal)", false, function(v)
 	Config.CriminalEsp = v
@@ -1143,6 +1275,9 @@ end)
 
 track(Players.PlayerRemoving:Connect(function(plr)
 	removePlayerHighlight(plr)
+	if plr == aimTargetPlayer then
+		aimTargetPlayer = nil
+	end
 end))
 
 track(LocalPlayer.CharacterAdded:Connect(function()
@@ -1154,6 +1289,13 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
 	if isCleanedUp or gp or UserInputService:GetFocusedTextBox() then return end
 	if input.UserInputType == Enum.UserInputType.Keyboard and input.KeyCode == Config.MenuKey then
 		setMenuVisible(not menuVisible)
+	end
+end))
+
+track(RunService.RenderStepped:Connect(function()
+	if isCleanedUp then return end
+	if Config.AimLockActive then
+		stepAimLock()
 	end
 end))
 
@@ -1185,3 +1327,4 @@ end))
 
 refreshStatReferences()
 updateHomeStats()
+refreshAimButtonVisual()
