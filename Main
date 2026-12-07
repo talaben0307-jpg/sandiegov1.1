@@ -1,3 +1,5 @@
+local VERSION = "v2.2"
+
 local cloneref = cloneref or function(o) return o end
 local Players = cloneref(game:GetService("Players"))
 local Workspace = cloneref(game:GetService("Workspace"))
@@ -5,6 +7,7 @@ local CoreGui = cloneref(game:GetService("CoreGui"))
 local RunService = cloneref(game:GetService("RunService"))
 local UserInputService = cloneref(game:GetService("UserInputService"))
 local TweenService = cloneref(game:GetService("TweenService"))
+local Stats = cloneref(game:GetService("Stats"))
 
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
@@ -46,6 +49,7 @@ local Theme = {
 	Accent = Color3.fromRGB(0, 229, 255),
 	Accent2 = Color3.fromRGB(170, 80, 255),
 	Text = Color3.fromRGB(240, 240, 248),
+	Muted = Color3.fromRGB(165, 165, 190),
 	Danger = Color3.fromRGB(255, 70, 90),
 	Good = Color3.fromRGB(70, 220, 130),
 }
@@ -186,6 +190,11 @@ local Config = {
 	PoliceEsp = false,
 	BlockPeVehicle = false,
 	InfStamina = false,
+	ShowAimButton = true,
+	AimLockActive = false,
+	AimFov = 170,
+	AimSmooth = 0.35,
+	AimTeamCheck = true,
 	MenuKey = Enum.KeyCode.RightShift,
 }
 
@@ -207,6 +216,15 @@ local FloatGui = create("ScreenGui", {
 	Parent = parentGui,
 })
 
+local AimHudGui = create("ScreenGui", {
+	Name = "ZenxSanDiegoAimHud",
+	ResetOnSpawn = false,
+	Enabled = true,
+	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+	DisplayOrder = 102,
+	Parent = parentGui,
+})
+
 local EspFolder = create("Folder", {
 	Name = "ZenxSanDiegoEspFolder",
 	Parent = parentGui,
@@ -215,15 +233,58 @@ local EspFolder = create("Folder", {
 onCleanup(function()
 	pcall(function() MainGui:Destroy() end)
 	pcall(function() FloatGui:Destroy() end)
+	pcall(function() AimHudGui:Destroy() end)
 	pcall(function() EspFolder:Destroy() end)
 end)
+
+local AimScreenBtn = create("TextButton", {
+	Name = "AimScreenBtn",
+	Parent = AimHudGui,
+	AnchorPoint = Vector2.new(1, 0.5),
+	Position = UDim2.new(1, -24, 0.5, 0),
+	Size = UDim2.new(0, 62, 0, 62),
+	BackgroundColor3 = Theme.Background,
+	BackgroundTransparency = 0.12,
+	Font = Enum.Font.GothamBold,
+	Text = "AIM\nOFF",
+	TextSize = 12,
+	TextColor3 = Theme.Text,
+	AutoButtonColor = false,
+	ZIndex = 10,
+}, { create("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+local aimBtnStroke = addAccentStroke(AimScreenBtn, 2)
+local aimBtnWasDragged = makeDraggable(AimScreenBtn, AimScreenBtn)
+
+local aimTargetPlayer = nil
+
+local function refreshAimButtonVisual()
+	if isCleanedUp then return end
+	if Config.AimLockActive then
+		AimScreenBtn.Text = "AIM\nON"
+		AimScreenBtn.TextColor3 = Theme.Good
+		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.PanelAlt })
+	else
+		AimScreenBtn.Text = "AIM\nOFF"
+		AimScreenBtn.TextColor3 = Theme.Text
+		tween(AimScreenBtn, 0.15, { BackgroundColor3 = Theme.Background })
+	end
+end
+
+track(AimScreenBtn.Activated:Connect(function()
+	if isCleanedUp or aimBtnWasDragged() then return end
+	Config.AimLockActive = not Config.AimLockActive
+	if not Config.AimLockActive then
+		aimTargetPlayer = nil
+	end
+	refreshAimButtonVisual()
+end))
 
 local Main = create("Frame", {
 	Name = "Main",
 	Parent = MainGui,
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.new(0.5, 0, 0.5, 0),
-	Size = UDim2.new(0, 410, 0, 325),
+	Size = UDim2.new(0, 440, 0, 365),
 	BackgroundColor3 = Theme.Background,
 	BackgroundTransparency = 0.08,
 }, { corner(14) })
@@ -235,7 +296,7 @@ local function updateScale()
 	local cam = Workspace.CurrentCamera
 	if cam then
 		local vs = cam.ViewportSize
-		Scale.Scale = math.clamp(math.min(vs.X / 460, vs.Y / 375), 0.55, 1)
+		Scale.Scale = math.clamp(math.min(vs.X / 490, vs.Y / 415), 0.55, 1)
 	end
 end
 updateScale()
@@ -275,7 +336,7 @@ local titleLabel = create("TextLabel", {
 	Position = UDim2.new(0, 14, 0, 0),
 	Size = UDim2.new(1, -84, 1, 0),
 	Font = Enum.Font.GothamBold,
-	Text = "⚡ ZENX | SAN DIEGO V2.0",
+	Text = "⚡ ZENX | SAN DIEGO " .. string.upper(VERSION),
 	TextSize = 14,
 	TextColor3 = Color3.new(1, 1, 1),
 	TextXAlignment = Enum.TextXAlignment.Left,
@@ -340,24 +401,130 @@ track(FloatBtn.Activated:Connect(function()
 	end
 end))
 
-local Page = create("ScrollingFrame", {
+local TabBar = create("Frame", {
 	Parent = Main,
 	BackgroundTransparency = 1,
-	Position = UDim2.new(0, 12, 0, 50),
-	Size = UDim2.new(1, -24, 1, -60),
-	CanvasSize = UDim2.new(0, 0, 0, 0),
-	AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	ScrollBarThickness = 3,
-	ScrollBarImageColor3 = Theme.Accent,
-	ZIndex = 3,
+	Position = UDim2.new(0, 12, 0, 48),
+	Size = UDim2.new(1, -24, 0, 30),
+	ZIndex = 4,
 }, {
-	create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }),
-	create("UIPadding", { PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 6) }),
+	create("UIListLayout", {
+		FillDirection = Enum.FillDirection.Horizontal,
+		HorizontalAlignment = Enum.HorizontalAlignment.Left,
+		VerticalAlignment = Enum.VerticalAlignment.Center,
+		Padding = UDim.new(0, 8),
+	}),
 })
 
-local function addToggle(text, default, callback)
+local pages = {}
+local tabButtons = {}
+local currentTab = nil
+
+local function createPage(name, labelText)
+	local btn = create("TextButton", {
+		Parent = TabBar,
+		Size = UDim2.new(0, 108, 1, 0),
+		BackgroundColor3 = Theme.Element,
+		BackgroundTransparency = 0.2,
+		Font = Enum.Font.GothamBold,
+		Text = labelText,
+		TextSize = 12,
+		TextColor3 = Theme.Muted,
+		AutoButtonColor = false,
+		ZIndex = 5,
+	}, { corner(8), stroke(Theme.Stroke, 1, 0.25) })
+
+	local page = create("ScrollingFrame", {
+		Parent = Main,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 84),
+		Size = UDim2.new(1, -24, 1, -94),
+		CanvasSize = UDim2.new(0, 0, 0, 0),
+		AutomaticCanvasSize = Enum.AutomaticSize.Y,
+		ScrollBarThickness = 3,
+		ScrollBarImageColor3 = Theme.Accent,
+		Visible = false,
+		ZIndex = 3,
+	}, {
+		create("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 7) }),
+		create("UIPadding", { PaddingRight = UDim.new(0, 4), PaddingBottom = UDim.new(0, 6) }),
+	})
+
+	pages[name] = page
+	tabButtons[name] = btn
+
+	track(btn.Activated:Connect(function()
+		currentTab = name
+		for k, p in pairs(pages) do
+			p.Visible = (k == name)
+		end
+		for k, b in pairs(tabButtons) do
+			local active = (k == name)
+			tween(b, 0.15, {
+				BackgroundColor3 = active and Theme.PanelAlt or Theme.Element,
+				TextColor3 = active and Theme.Accent or Theme.Muted,
+			})
+		end
+	end))
+
+	return page
+end
+
+local HomePage = createPage("Home", "🏠 Home")
+local MainPage = createPage("Main", "⚡ Chức Năng")
+
+currentTab = "Home"
+HomePage.Visible = true
+tabButtons.Home.BackgroundColor3 = Theme.PanelAlt
+tabButtons.Home.TextColor3 = Theme.Accent
+
+local function addInfoRow(parent, labelText)
+	local row = create("Frame", {
+		Parent = parent,
+		Size = UDim2.new(1, 0, 0, 30),
+		BackgroundColor3 = Theme.Element,
+		BackgroundTransparency = 0.28,
+	}, { corner(8), stroke(Theme.Stroke, 1, 0.35) })
+
+	create("TextLabel", {
+		Parent = row,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 12, 0, 0),
+		Size = UDim2.new(0, 118, 1, 0),
+		Font = Enum.Font.Gotham,
+		Text = labelText,
+		TextSize = 12,
+		TextColor3 = Theme.Muted,
+		TextXAlignment = Enum.TextXAlignment.Left,
+	})
+
+	local val = create("TextLabel", {
+		Parent = row,
+		BackgroundTransparency = 1,
+		Position = UDim2.new(0, 132, 0, 0),
+		Size = UDim2.new(1, -144, 1, 0),
+		Font = Enum.Font.GothamBold,
+		Text = "...",
+		TextSize = 12,
+		TextColor3 = Theme.Text,
+		TextXAlignment = Enum.TextXAlignment.Right,
+		TextTruncate = Enum.TextTruncate.AtEnd,
+	})
+
+	return val
+end
+
+local infoAccount = addInfoRow(HomePage, "Tài khoản")
+local infoDisplay = addInfoRow(HomePage, "Tên hiển thị")
+local infoTeam = addInfoRow(HomePage, "Team")
+local infoLevel = addInfoRow(HomePage, "Level (LV)")
+local infoPingFps = addInfoRow(HomePage, "Ping / FPS")
+local infoGold = addInfoRow(HomePage, "Gold")
+local infoMoney = addInfoRow(HomePage, "Money")
+
+local function addToggle(parent, text, default, callback)
 	local f = create("Frame", {
-		Parent = Page,
+		Parent = parent,
 		Size = UDim2.new(1, 0, 0, 36),
 		BackgroundColor3 = Theme.Element,
 		BackgroundTransparency = 0.25,
@@ -423,9 +590,9 @@ local function addToggle(text, default, callback)
 	}
 end
 
-local function addActionButton(text, callback)
+local function addActionButton(parent, text, callback)
 	local f = create("Frame", {
-		Parent = Page,
+		Parent = parent,
 		Size = UDim2.new(1, 0, 0, 36),
 		BackgroundColor3 = Theme.Element,
 		BackgroundTransparency = 0.25,
@@ -458,6 +625,136 @@ local function addActionButton(text, callback)
 	return btn
 end
 
+local function formatNumber(v)
+	if v == nil then return "N/A" end
+	if type(v) == "number" then
+		local intPart = math.floor(v)
+		local formatted = tostring(intPart):reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+		return formatted
+	end
+	return tostring(v)
+end
+
+local cachedStatRefs = {
+	lv = nil,
+	gold = nil,
+	money = nil,
+	lastScan = 0,
+}
+
+local function matchStatName(lowerName, patterns)
+	for _, p in ipairs(patterns) do
+		if lowerName == p or lowerName:find(p, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function refreshStatReferences()
+	cachedStatRefs.lv = nil
+	cachedStatRefs.gold = nil
+	cachedStatRefs.money = nil
+
+	local containers = {
+		LocalPlayer:FindFirstChild("leaderstats"),
+		LocalPlayer:FindFirstChild("Data"),
+		LocalPlayer:FindFirstChild("PlayerData"),
+		LocalPlayer:FindFirstChild("Stats"),
+		LocalPlayer,
+	}
+
+	for _, root in ipairs(containers) do
+		if root then
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("IntValue") or obj:IsA("NumberValue") or obj:IsA("StringValue") then
+					local n = string.lower(obj.Name)
+					if not cachedStatRefs.lv and matchStatName(n, { "level", "lvl", "lv", "cấp" }) then
+						cachedStatRefs.lv = obj
+					elseif not cachedStatRefs.gold and matchStatName(n, { "gold", "vàng", "coin", "gems", "gem" }) then
+						cachedStatRefs.gold = obj
+					elseif not cachedStatRefs.money and matchStatName(n, { "money", "cash", "tiền", "beli", "dollar", "bank", "wallet" }) then
+						cachedStatRefs.money = obj
+					end
+				end
+			end
+		end
+	end
+
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	if pg and (not cachedStatRefs.lv or not cachedStatRefs.gold or not cachedStatRefs.money) then
+		for _, obj in ipairs(pg:GetDescendants()) do
+			if obj:IsA("TextLabel") and obj.Visible then
+				local n = string.lower(obj.Name)
+				local t = string.lower(obj.Text or "")
+				if not cachedStatRefs.lv and (n:find("level", 1, true) or n:find("lvl", 1, true) or t:match("^lv[%s%.%:]*%d+")) then
+					cachedStatRefs.lv = obj
+				elseif not cachedStatRefs.gold and (n:find("gold", 1, true) or t:find("gold", 1, true)) then
+					cachedStatRefs.gold = obj
+				elseif not cachedStatRefs.money and (n:find("money", 1, true) or n:find("cash", 1, true) or t:match("^%$%s*[%d,%.]+")) then
+					cachedStatRefs.money = obj
+				end
+			end
+		end
+	end
+end
+
+local function readStatValue(ref, attrNames)
+	if ref and ref.Parent then
+		if ref:IsA("TextLabel") then
+			return ref.Text ~= "" and ref.Text or "N/A"
+		end
+		return formatNumber(ref.Value)
+	end
+	for _, attr in ipairs(attrNames) do
+		local v = LocalPlayer:GetAttribute(attr)
+		if v ~= nil then
+			return formatNumber(v)
+		end
+	end
+	return "N/A"
+end
+
+local smoothFps = 60
+track(RunService.RenderStepped:Connect(function(dt)
+	if isCleanedUp or dt <= 0 then return end
+	local instFps = 1 / dt
+	smoothFps = smoothFps * 0.9 + instFps * 0.1
+end))
+
+local function updateHomeStats()
+	if isCleanedUp or not MainGui.Enabled or currentTab ~= "Home" then return end
+
+	local now = os.clock()
+	if now - cachedStatRefs.lastScan >= 4 then
+		cachedStatRefs.lastScan = now
+		refreshStatReferences()
+	end
+
+	infoAccount.Text = "@" .. tostring(LocalPlayer.Name)
+	infoDisplay.Text = tostring(LocalPlayer.DisplayName)
+	infoTeam.Text = LocalPlayer.Team and tostring(LocalPlayer.Team.Name) or "Chưa vào Team"
+	infoLevel.Text = readStatValue(cachedStatRefs.lv, { "Level", "Lvl", "LV" })
+	infoGold.Text = readStatValue(cachedStatRefs.gold, { "Gold", "Coins", "Coin" })
+	infoMoney.Text = readStatValue(cachedStatRefs.money, { "Money", "Cash", "Wallet" })
+
+	local pingMs = 0
+	pcall(function()
+		local item = Stats.Network.ServerStatsItem["Data Ping"]
+		if item then
+			pingMs = math.floor(item:GetValue() + 0.5)
+		end
+	end)
+	if pingMs <= 0 then
+		pcall(function()
+			pingMs = math.floor(LocalPlayer:GetNetworkPing() * 1000 + 0.5)
+		end)
+	end
+	local fpsVal = math.max(1, math.floor(smoothFps + 0.5))
+	infoPingFps.Text = tostring(pingMs) .. " ms | " .. tostring(fpsVal) .. " FPS"
+	infoPingFps.TextColor3 = pingMs <= 90 and Theme.Good or (pingMs <= 160 and Theme.Accent or Theme.Danger)
+end
+
 local function getPlayerFaction(plr)
 	if not plr then return "Unknown" end
 	local candidates = {}
@@ -480,7 +777,7 @@ local function getPlayerFaction(plr)
 	end
 
 	for _, s in ipairs(candidates) do
-		if s == "pe" or s:find("police", 1, true) or s:find("cop", 1, true) or s:find("sheriff", 1, true) or s:find("swat", 1, true) or s:find("law", 1, true) or s:find(" cảnh sát", 1, true) then
+		if s == "pe" or s:find("police", 1, true) or s:find("cop", 1, true) or s:find("sheriff", 1, true) or s:find("swat", 1, true) or s:find("law", 1, true) or s:find("cảnh sát", 1, true) then
 			return "Police"
 		end
 		if s:find("crim", 1, true) or s:find("robber", 1, true) or s:find("gang", 1, true) or s:find("outlaw", 1, true) or s:find("thief", 1, true) or s:find("tội phạm", 1, true) or s:find("cướp", 1, true) then
@@ -500,6 +797,69 @@ local function isPePlayer(plr)
 		return true
 	end
 	return false
+end
+
+local function getAimPart(char)
+	if not char then return nil end
+	return char:FindFirstChild("Head")
+		or char:FindFirstChild("UpperTorso")
+		or char:FindFirstChild("Torso")
+		or char:FindFirstChild("HumanoidRootPart")
+end
+
+local function isValidAimTarget(plr)
+	if not plr or plr == LocalPlayer or not plr.Parent then return false end
+	if Config.AimTeamCheck and LocalPlayer.Team and plr.Team and LocalPlayer.Team == plr.Team then
+		return false
+	end
+	local char = plr.Character
+	if not (char and char.Parent) then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return false end
+	return getAimPart(char) ~= nil
+end
+
+local function getClosestAimTarget()
+	local cam = Workspace.CurrentCamera
+	if not cam then return nil end
+
+	local vs = cam.ViewportSize
+	local center = Vector2.new(vs.X * 0.5, vs.Y * 0.5)
+	local bestPlr, bestDist = nil, Config.AimFov
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isValidAimTarget(plr) then
+			local part = getAimPart(plr.Character)
+			local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+			if onScreen and sp.Z > 0 then
+				local dist = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+				if dist < bestDist then
+					bestDist = dist
+					bestPlr = plr
+				end
+			end
+		end
+	end
+
+	return bestPlr
+end
+
+local function stepAimLock()
+	if not Config.AimLockActive then return end
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+
+	if not isValidAimTarget(aimTargetPlayer) then
+		aimTargetPlayer = getClosestAimTarget()
+	end
+	if not aimTargetPlayer or not aimTargetPlayer.Character then return end
+
+	local part = getAimPart(aimTargetPlayer.Character)
+	if not part then return end
+
+	local camPos = cam.CFrame.Position
+	local goalCF = CFrame.lookAt(camPos, part.Position)
+	cam.CFrame = cam.CFrame:Lerp(goalCF, Config.AimSmooth)
 end
 
 local highlights = {}
@@ -648,38 +1008,137 @@ local function enforcePeNoVehicle()
 	end
 end
 
-local function applyInfStaminaToCharacter(char)
-	if not Config.InfStamina or not char then return end
-	local hum = char:FindFirstChildOfClass("Humanoid")
-	if hum then
+local staminaCache = {
+	values = {},
+	bars = {},
+	gcFuncs = {},
+	lastScan = 0,
+}
+
+local function isCyanStaminaColor(c)
+	if not c then return false end
+	return c.B >= 0.65 and c.G >= 0.45 and c.R <= 0.35
+end
+
+local function scanStaminaTargets()
+	table.clear(staminaCache.values)
+	table.clear(staminaCache.bars)
+	table.clear(staminaCache.gcFuncs)
+
+	local searchRoots = { LocalPlayer, LocalPlayer.Character, LocalPlayer:FindFirstChild("PlayerGui") }
+	for _, root in ipairs(searchRoots) do
+		if root then
+			for _, obj in ipairs(root:GetDescendants()) do
+				if obj:IsA("NumberValue") or obj:IsA("IntValue") then
+					local n = string.lower(obj.Name)
+					if n:find("stamina", 1, true) or n:find("energy", 1, true) or n:find("sprint", 1, true) or n:find("endurance", 1, true) then
+						table.insert(staminaCache.values, obj)
+					end
+				elseif obj:IsA("Frame") or obj:IsA("ImageLabel") then
+					local n = string.lower(obj.Name)
+					local pName = obj.Parent and string.lower(obj.Parent.Name) or ""
+					local isNameMatch = n:find("stamina", 1, true) or n:find("energy", 1, true) or n:find("sprint", 1, true)
+						or pName:find("stamina", 1, true) or pName:find("energy", 1, true) or pName:find("sprint", 1, true)
+					local isWideCyanBar = isCyanStaminaColor(obj.BackgroundColor3)
+						and obj.AbsoluteSize.X >= 110
+						and obj.AbsoluteSize.Y >= 4
+						and obj.AbsoluteSize.Y <= 24
+					if isNameMatch or isWideCyanBar then
+						table.insert(staminaCache.bars, obj)
+					end
+				end
+			end
+		end
+	end
+
+	if getgc then
+		local ok, gcList = pcall(getgc, true)
+		if ok and type(gcList) == "table" then
+			for _, item in ipairs(gcList) do
+				if type(item) == "table" then
+					if rawget(item, "Stamina") ~= nil or rawget(item, "stamina") ~= nil or rawget(item, "SprintStamina") ~= nil then
+						table.insert(staminaCache.gcFuncs, item)
+					end
+				end
+			end
+		end
+	end
+end
+
+local function enforceInfStamina()
+	if not Config.InfStamina then return end
+
+	local now = os.clock()
+	if now - staminaCache.lastScan >= 2.5 then
+		staminaCache.lastScan = now
+		scanStaminaTargets()
+	end
+
+	local char = LocalPlayer.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+	for _, attr in ipairs({ "Stamina", "stamina", "SprintStamina", "Energy", "Sprint" }) do
+		local maxVal = (char and char:GetAttribute("Max" .. attr))
+			or (hum and hum:GetAttribute("Max" .. attr))
+			or LocalPlayer:GetAttribute("Max" .. attr)
+			or 100
+		if char and char:GetAttribute(attr) ~= nil then
+			pcall(function() char:SetAttribute(attr, maxVal) end)
+		end
+		if hum and hum:GetAttribute(attr) ~= nil then
+			pcall(function() hum:SetAttribute(attr, maxVal) end)
+		end
+		if LocalPlayer:GetAttribute(attr) ~= nil then
+			pcall(function() LocalPlayer:SetAttribute(attr, maxVal) end)
+		end
+	end
+
+	for i = #staminaCache.values, 1, -1 do
+		local valObj = staminaCache.values[i]
+		if not valObj or not valObj.Parent then
+			table.remove(staminaCache.values, i)
+		else
+			local n = string.lower(valObj.Name)
+			if not n:find("max", 1, true) then
+				local maxSibling = valObj.Parent:FindFirstChild("Max" .. valObj.Name)
+					or valObj.Parent:FindFirstChild("MaxStamina")
+					or valObj.Parent:FindFirstChild("MaxEnergy")
+				local targetVal = (maxSibling and (maxSibling:IsA("NumberValue") or maxSibling:IsA("IntValue")) and maxSibling.Value > 0)
+					and maxSibling.Value or 100
+				if valObj.Value < targetVal then
+					pcall(function() valObj.Value = targetVal end)
+				end
+			end
+		end
+	end
+
+	for i = #staminaCache.bars, 1, -1 do
+		local bar = staminaCache.bars[i]
+		if not bar or not bar.Parent then
+			table.remove(staminaCache.bars, i)
+		else
+			local sz = bar.Size
+			if sz.X.Scale > 0 and sz.X.Scale < 1 and sz.X.Offset == 0 then
+				pcall(function()
+					bar.Size = UDim2.new(1, 0, sz.Y.Scale, sz.Y.Offset)
+				end)
+			end
+		end
+	end
+
+	for _, tbl in ipairs(staminaCache.gcFuncs) do
 		pcall(function()
-			hum:SetAttribute("Stamina", 100)
-			hum:SetAttribute("MaxStamina", 100)
+			local maxS = rawget(tbl, "MaxStamina") or rawget(tbl, "maxStamina") or 100
+			if type(rawget(tbl, "Stamina")) == "number" and tbl.Stamina < maxS then
+				tbl.Stamina = maxS
+			end
+			if type(rawget(tbl, "stamina")) == "number" and tbl.stamina < maxS then
+				tbl.stamina = maxS
+			end
+			if type(rawget(tbl, "SprintStamina")) == "number" and tbl.SprintStamina < maxS then
+				tbl.SprintStamina = maxS
+			end
 		end)
-	end
-	pcall(function()
-		char:SetAttribute("Stamina", 100)
-		char:SetAttribute("MaxStamina", 100)
-	end)
-	for _, v in ipairs(char:GetDescendants()) do
-		if v:IsA("NumberValue") or v:IsA("IntValue") then
-			local n = string.lower(v.Name)
-			if n:find("stamina", 1, true) or n:find("energy", 1, true) or n:find("sprint", 1, true) then
-				pcall(function()
-					v.Value = (n:find("max", 1, true) and v.Value > 0) and v.Value or 100
-				end)
-			end
-		end
-	end
-	for _, v in ipairs(LocalPlayer:GetDescendants()) do
-		if v:IsA("NumberValue") or v:IsA("IntValue") then
-			local n = string.lower(v.Name)
-			if n:find("stamina", 1, true) or n:find("energy", 1, true) or n:find("sprint", 1, true) then
-				pcall(function()
-					v.Value = (n:find("max", 1, true) and v.Value > 0) and v.Value or 100
-				end)
-			end
-		end
 	end
 end
 
@@ -749,8 +1208,13 @@ local function cleanupScript()
 	Config.PoliceEsp = false
 	Config.BlockPeVehicle = false
 	Config.InfStamina = false
+	Config.AimLockActive = false
+	aimTargetPlayer = nil
 	clearAllHighlights()
 	restoreSeats()
+	table.clear(staminaCache.values)
+	table.clear(staminaCache.bars)
+	table.clear(staminaCache.gcFuncs)
 	for _, c in ipairs(connections) do
 		pcall(function() c:Disconnect() end)
 	end
@@ -765,29 +1229,40 @@ end
 
 env.ZenxSanDiegoCleanup = cleanupScript
 
-addToggle("ESP Tội Phạm (Criminal)", false, function(v)
+addToggle(MainPage, "Hiện Nút AIM Trên Màn Hình", true, function(v)
+	Config.ShowAimButton = v
+	AimHudGui.Enabled = v
+	if not v then
+		Config.AimLockActive = false
+		aimTargetPlayer = nil
+		refreshAimButtonVisual()
+	end
+end)
+
+addToggle(MainPage, "ESP Tội Phạm (Criminal)", false, function(v)
 	Config.CriminalEsp = v
 	syncEsp()
 end)
 
-addToggle("ESP Police / PE (Chỉ Cảnh Sát)", false, function(v)
+addToggle(MainPage, "ESP Police / PE (Chỉ Cảnh Sát)", false, function(v)
 	Config.PoliceEsp = v
 	syncEsp()
 end)
 
-addToggle("Chặn Người PE Lên Xe", false, function(v)
+addToggle(MainPage, "Chặn Người PE Lên Xe", false, function(v)
 	Config.BlockPeVehicle = v
 	enforcePeNoVehicle()
 end)
 
-addToggle("Inf Stamina", false, function(v)
+addToggle(MainPage, "Inf Stamina (Thanh Xanh)", false, function(v)
 	Config.InfStamina = v
-	if v and LocalPlayer.Character then
-		applyInfStaminaToCharacter(LocalPlayer.Character)
+	if v then
+		staminaCache.lastScan = 0
+		enforceInfStamina()
 	end
 end)
 
-local gateBtn = addActionButton("Phá Cổng Gần Đây", function(btn)
+addActionButton(MainPage, "Phá Cổng Gần Đây", function(btn)
 	local count = breakNearbyGates()
 	local oldText = btn.Text
 	btn.Text = count > 0 and ("Đã Phá / Kích Hoạt (" .. tostring(count) .. ")") or "Không Thấy Cổng Gần Đây"
@@ -800,6 +1275,14 @@ end)
 
 track(Players.PlayerRemoving:Connect(function(plr)
 	removePlayerHighlight(plr)
+	if plr == aimTargetPlayer then
+		aimTargetPlayer = nil
+	end
+end))
+
+track(LocalPlayer.CharacterAdded:Connect(function()
+	staminaCache.lastScan = 0
+	cachedStatRefs.lastScan = 0
 end))
 
 track(UserInputService.InputBegan:Connect(function(input, gp)
@@ -809,17 +1292,30 @@ track(UserInputService.InputBegan:Connect(function(input, gp)
 	end
 end))
 
+track(RunService.RenderStepped:Connect(function()
+	if isCleanedUp then return end
+	if Config.AimLockActive then
+		stepAimLock()
+	end
+end))
+
 local lastSlowTick = 0
+local lastHomeTick = 0
 track(RunService.Heartbeat:Connect(function()
 	if isCleanedUp then return end
-	if Config.InfStamina and LocalPlayer.Character then
-		applyInfStaminaToCharacter(LocalPlayer.Character)
+	if Config.InfStamina then
+		enforceInfStamina()
 	end
 	if Config.BlockPeVehicle then
 		enforcePeNoVehicle()
 	end
+
 	local now = os.clock()
-	if now - lastSlowTick >= 0.25 then
+	if now - lastHomeTick >= 0.35 then
+		lastHomeTick = now
+		pcall(updateHomeStats)
+	end
+	if now - lastSlowTick >= 0.3 then
 		lastSlowTick = now
 		pcall(syncEsp)
 	end
@@ -828,3 +1324,7 @@ end))
 track(CloseBtn.Activated:Connect(function()
 	cleanupScript()
 end))
+
+refreshStatReferences()
+updateHomeStats()
+refreshAimButtonVisual()
